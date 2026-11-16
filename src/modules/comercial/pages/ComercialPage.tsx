@@ -77,19 +77,30 @@ import {
 
 interface OrderLineDraft {
   id: string;
-  requestedQuantityStr: string;
+  birdsStr: string;
+  cagesStr: string;
+  densityStr: string;
   sexPreference: 'MACHO' | 'HEMBRA';
   minWeightStr: string;
   maxWeightStr: string;
+  notes: string;
+  lastEdited: 'birds' | 'cages';
 }
 
-const createOrderLine = (sex: 'MACHO' | 'HEMBRA' = 'MACHO'): OrderLineDraft => ({
-  id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-  requestedQuantityStr: '3000',
-  sexPreference: sex,
-  minWeightStr: '',
-  maxWeightStr: '',
-});
+const createOrderLine = (sex: 'MACHO' | 'HEMBRA' = 'MACHO', defaultDensity?: number): OrderLineDraft => {
+  const density = defaultDensity || 8;
+  return {
+    id: `line-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    birdsStr: '300',
+    cagesStr: String(Math.ceil(300 / density)),
+    densityStr: String(density),
+    sexPreference: sex,
+    minWeightStr: sex === 'HEMBRA' ? '2.15' : '',
+    maxWeightStr: sex === 'HEMBRA' ? '2.35' : '',
+    notes: '',
+    lastEdited: 'birds',
+  };
+};
 
 export const formatDateDisplay = (dateStr?: string | null): string => {
   if (!dateStr) return '-';
@@ -108,7 +119,9 @@ export const ComercialPage: React.FC = () => {
   const canCreateOrders = user?.role === 'vendedor' || user?.role === 'admin_sistema';
 
   // Estados de navegación interna por pestañas
-  const [activeTab, setActiveTab] = useState<'programacion' | 'nuevo_pedido' | 'clientes' | 'monitoreo'>('programacion');
+  const [activeTab, setActiveTab] = useState<'programacion' | 'clientes' | 'monitoreo'>('programacion');
+  const [isNewOrderModalOpen, setIsNewOrderModalOpen] = useState<boolean>(false);
+  const [orderNotes, setOrderNotes] = useState<string>('');
 
   // Datos principales: la base de datos es la única fuente de verdad
   const [orders, setOrders] = useState<SalesOrder[]>([]);
@@ -180,8 +193,6 @@ export const ComercialPage: React.FC = () => {
   const [newClientZone, setNewClientZone] = useState<string>('METROPOLITANA');
   const [newClientAddress, setNewClientAddress] = useState<string>('');
   const [newClientPhone, setNewClientPhone] = useState<string>('');
-  const [newClientMinWeight, setNewClientMinWeight] = useState<string>('2.20');
-  const [newClientMaxWeight, setNewClientMaxWeight] = useState<string>('2.50');
   const [newClientLat, setNewClientLat] = useState<string>('');
   const [newClientLng, setNewClientLng] = useState<string>('');
   const [newClientError, setNewClientError] = useState<string | null>(null);
@@ -200,8 +211,6 @@ export const ComercialPage: React.FC = () => {
     contact_phone: '',
     latitude: '',
     longitude: '',
-    min_weight: '',
-    max_weight: '',
     is_active: true,
   });
   const [editClientError, setEditClientError] = useState<string | null>(null);
@@ -327,8 +336,10 @@ export const ComercialPage: React.FC = () => {
   // Gestión de líneas del pedido (Línea 1, Línea 2, ...)
   const handleAddOrderLine = () => {
     setOrderLines((prev) => {
-      const nextSex = prev[prev.length - 1]?.sexPreference === 'MACHO' ? 'HEMBRA' : 'MACHO';
-      return [...prev, createOrderLine(nextSex)];
+      const last = prev[prev.length - 1];
+      const nextSex = last?.sexPreference === 'MACHO' ? 'HEMBRA' : 'MACHO';
+      const defaultDensity = resolveZoneDensity(zoneDensities, zoneCode, nextSex);
+      return [...prev, createOrderLine(nextSex, defaultDensity)];
     });
   };
 
@@ -338,16 +349,48 @@ export const ComercialPage: React.FC = () => {
 
   const handleUpdateOrderLine = (
     lineId: string,
-    patch: Partial<Pick<OrderLineDraft, 'requestedQuantityStr' | 'sexPreference' | 'minWeightStr' | 'maxWeightStr'>>
+    field: 'birdsStr' | 'cagesStr' | 'densityStr' | 'sexPreference' | 'minWeightStr' | 'maxWeightStr' | 'notes',
+    value: string
   ) => {
     setOrderLines((prev) =>
-      prev.map((l) => {
-        if (l.id !== lineId) return l;
-        const next = { ...l, ...patch };
-        if (patch.sexPreference === 'MACHO') {
-          next.minWeightStr = '';
-          next.maxWeightStr = '';
+      prev.map((line) => {
+        if (line.id !== lineId) return line;
+        const next: OrderLineDraft = { ...line, [field]: value };
+        const currentDensity =
+          parseInt(field === 'densityStr' ? value : next.densityStr || '', 10) ||
+          resolveZoneDensity(zoneDensities, zoneCode, next.sexPreference);
+        const densityNum = Math.max(MIN_DENSITY, Math.min(MAX_DENSITY, currentDensity));
+
+        if (field === 'birdsStr') {
+          next.lastEdited = 'birds';
+          next.birdsStr = value;
+          const birds = parseInt(value, 10) || 0;
+          next.cagesStr = birds > 0 ? String(Math.ceil(birds / densityNum)) : '';
+        } else if (field === 'cagesStr') {
+          next.lastEdited = 'cages';
+          next.cagesStr = value;
+          const cages = parseInt(value, 10) || 0;
+          next.birdsStr = cages > 0 ? String(cages * densityNum) : '';
+        } else if (field === 'densityStr') {
+          next.densityStr = value;
+          if (line.lastEdited === 'cages') {
+            const cages = parseInt(next.cagesStr || '', 10) || 0;
+            next.birdsStr = cages > 0 ? String(cages * densityNum) : '';
+          } else {
+            const birds = parseInt(next.birdsStr || '', 10) || 0;
+            next.cagesStr = birds > 0 ? String(Math.ceil(birds / densityNum)) : '';
+          }
+        } else if (field === 'sexPreference') {
+          next.sexPreference = value as 'MACHO' | 'HEMBRA';
+          if (value === 'MACHO') {
+            next.minWeightStr = '';
+            next.maxWeightStr = '';
+          } else if (value === 'HEMBRA' && !next.minWeightStr && !next.maxWeightStr) {
+            next.minWeightStr = '2.15';
+            next.maxWeightStr = '2.35';
+          }
         }
+
         return next;
       })
     );
@@ -359,9 +402,9 @@ export const ComercialPage: React.FC = () => {
     let totalCages = 0;
 
     const lines = orderLines.map((line) => {
-      const qty = parseInt(line.requestedQuantityStr, 10) || 0;
-      const density = resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference);
-      const cagesNeeded = computeCages(qty, density);
+      const qty = parseInt(line.birdsStr, 10) || 0;
+      const density = parseInt(line.densityStr, 10) || resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference);
+      const cagesNeeded = parseInt(line.cagesStr, 10) || computeCages(qty, density);
       totalBirds += qty;
       totalCages += cagesNeeded;
       return { ...line, qty, density, cagesNeeded };
@@ -408,8 +451,6 @@ export const ComercialPage: React.FC = () => {
     setNewClientZone(zoneCode || 'METROPOLITANA');
     setNewClientAddress('');
     setNewClientPhone('');
-    setNewClientMinWeight('2.20');
-    setNewClientMaxWeight('2.50');
     setNewClientLat(deliveryLat || '');
     setNewClientLng(deliveryLng || '');
     setNewClientError(null);
@@ -435,13 +476,6 @@ export const ComercialPage: React.FC = () => {
 
     if (clients.some((c) => c.tax_id.toLowerCase() === tId.toLowerCase())) {
       setNewClientError(`Ya existe un cliente registrado con el RUC/DNI "${tId}".`);
-      return;
-    }
-
-    const minW = newClientMinWeight ? parseFloat(newClientMinWeight) : undefined;
-    const maxW = newClientMaxWeight ? parseFloat(newClientMaxWeight) : undefined;
-    if (minW !== undefined && maxW !== undefined && minW > maxW) {
-      setNewClientError('El peso mínimo preferente no puede ser mayor al peso máximo.');
       return;
     }
 
@@ -483,8 +517,6 @@ export const ComercialPage: React.FC = () => {
         contact_phone: newClientPhone.trim() || undefined,
         latitude: lat,
         longitude: lng,
-        preferred_min_weight: minW,
-        preferred_max_weight: maxW,
         is_active: true,
       };
 
@@ -527,8 +559,8 @@ export const ComercialPage: React.FC = () => {
   const handleCreateOrder = async (isDraft: boolean) => {
     setFormError(null);
 
-    if (!clientName.trim()) {
-      setFormError('Por favor seleccione o ingrese el nombre del cliente.');
+    if (!selectedClientId || !clientName.trim()) {
+      setFormError('Por favor seleccione un cliente del catálogo.');
       return;
     }
 
@@ -539,14 +571,17 @@ export const ComercialPage: React.FC = () => {
 
     for (let i = 0; i < orderLines.length; i++) {
       const line = orderLines[i];
-      const qty = parseInt(line.requestedQuantityStr, 10) || 0;
+      const qty = parseInt(line.birdsStr, 10) || 0;
       if (qty <= 0) {
-        setFormError(`Línea ${i + 1}: la cantidad solicitada debe ser mayor a 0 aves.`);
+        setFormError(`Línea ${i + 1}: el Nro. de pollos debe ser mayor a 0.`);
         return;
       }
-      const densityNum = resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference);
+      const densityNum =
+        parseInt(line.densityStr, 10) || resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference);
       if (!Number.isFinite(densityNum) || densityNum < MIN_DENSITY || densityNum > MAX_DENSITY) {
-        setFormError(`Línea ${i + 1}: la densidad configurada (${densityNum}) debe estar entre ${MIN_DENSITY} y ${MAX_DENSITY} aves por jaula.`);
+        setFormError(
+          `Línea ${i + 1}: la densidad configurada (${densityNum}) debe estar entre ${MIN_DENSITY} y ${MAX_DENSITY} aves por jaula.`
+        );
         return;
       }
 
@@ -593,8 +628,10 @@ export const ComercialPage: React.FC = () => {
     setIsSubmitting(true);
     try {
       const builtLines = orderLines.map((line, idx) => {
-        const qty = parseInt(line.requestedQuantityStr, 10) || 0;
-        const densityNum = resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference);
+        const qty = parseInt(line.birdsStr, 10) || 0;
+        const densityNum =
+          parseInt(line.densityStr, 10) || resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference);
+        const cagesNum = parseInt(line.cagesStr, 10) || computeCages(qty, densityNum);
         const includeWeight =
           line.sexPreference === 'HEMBRA' &&
           line.minWeightStr.trim() !== '' &&
@@ -602,12 +639,12 @@ export const ComercialPage: React.FC = () => {
         return {
           id: line.id || `line-${idx + 1}`,
           requested_quantity: qty,
-          cages: computeCages(qty, densityNum),
+          cages: cagesNum,
           density_birds_per_cage: densityNum,
           sex_preference: line.sexPreference as SexPreference,
           min_weight_kg: includeWeight ? parseFloat(line.minWeightStr) : 2.2,
           max_weight_kg: includeWeight ? parseFloat(line.maxWeightStr) : 2.5,
-          notes: null,
+          notes: line.notes?.trim() || null,
         };
       });
 
@@ -631,6 +668,7 @@ export const ComercialPage: React.FC = () => {
         min_weight_kg: Math.min(...builtLines.map((l) => l.min_weight_kg)),
         max_weight_kg: Math.max(...builtLines.map((l) => l.max_weight_kg)),
         sex_preference: sexSummary,
+        notes: orderNotes.trim() || undefined,
         delivery_address: deliveryAddress.trim() || undefined,
         delivery_latitude: sanitizedOrderCoords ? sanitizedOrderCoords.lat : (deliveryLat ? parseFloat(deliveryLat) : null),
         delivery_longitude: sanitizedOrderCoords ? sanitizedOrderCoords.lng : (deliveryLng ? parseFloat(deliveryLng) : null),
@@ -653,12 +691,17 @@ export const ComercialPage: React.FC = () => {
           : `Pedido [${createdOrder.order_number}] generado exitosamente.`
       );
 
-      // Limpiar formulario y cambiar a pestaña Programación
+      // Limpiar formulario y cerrar modal
+      setOrderNotes('');
       setDeliveryAddress('');
       setDeliveryLat('');
       setDeliveryLng('');
       setRawCoordsInput('');
+      setSelectedClientId('');
+      setClientName('');
+      setClientTaxId('');
       setOrderLines([createOrderLine('MACHO')]);
+      setIsNewOrderModalOpen(false);
       setActiveTab('programacion');
     } catch (err: any) {
       setFormError(err.message || 'Error al generar pedido.');
@@ -843,8 +886,6 @@ export const ComercialPage: React.FC = () => {
       contact_phone: client.contact_phone || '',
       latitude: client.latitude != null ? String(client.latitude) : '',
       longitude: client.longitude != null ? String(client.longitude) : '',
-      min_weight: client.preferred_min_weight != null ? String(client.preferred_min_weight) : '',
-      max_weight: client.preferred_max_weight != null ? String(client.preferred_max_weight) : '',
       is_active: client.is_active,
     });
     setEditClientError(null);
@@ -889,13 +930,6 @@ export const ComercialPage: React.FC = () => {
       }
     }
 
-    const minW = editClientForm.min_weight.trim() ? parseFloat(editClientForm.min_weight) : null;
-    const maxW = editClientForm.max_weight.trim() ? parseFloat(editClientForm.max_weight) : null;
-    if (minW !== null && maxW !== null && minW > maxW) {
-      setEditClientError('El peso mínimo no puede superar al peso máximo.');
-      return;
-    }
-
     setIsSavingClientEdit(true);
     try {
       const payload: ClientUpdatePayload = {
@@ -906,8 +940,6 @@ export const ComercialPage: React.FC = () => {
         contact_phone: editClientForm.contact_phone.trim() || undefined,
         latitude: lat,
         longitude: lng,
-        preferred_min_weight: minW,
-        preferred_max_weight: maxW,
         is_active: editClientForm.is_active,
       };
 
@@ -1004,31 +1036,13 @@ export const ComercialPage: React.FC = () => {
       )}
 
       {/* Header Corporativo del Área Comercial */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
-        <div>
-          <h1 className="text-2xl font-black text-slate-950 dark:text-slate-50 tracking-tight flex items-center gap-2.5">
-            <ShoppingCart className="w-7 h-7 text-red-600" />
-            <span>Módulo Comercial &amp; Programación de Saca</span>
-          </h1>
-          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-            Registro comercial de pedidos, cartera de clientes y control de estado de saca.
-          </p>
-        </div>
+      <div className="flex items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
+        <h1 className="text-2xl font-black text-slate-950 dark:text-slate-50 tracking-tight flex items-center gap-2.5">
+          <ShoppingCart className="w-7 h-7 text-red-600" />
+          <span>Área Comercial</span>
+        </h1>
 
-        {/* Badge de Rol y Facultades */}
         <div className="flex items-center gap-2">
-          {isGestorOrAdmin ? (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-bold shadow-2xs">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              <span>Rol Gestor: Autorizado para aprobar pedidos</span>
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200 text-xs font-bold shadow-2xs">
-              <User className="w-4 h-4 text-blue-600" />
-              <span>Rol Vendedor: Captura y revisión de pedidos</span>
-            </div>
-          )}
-
           <Button
             variant="secondary"
             size="sm"
@@ -1057,15 +1071,6 @@ export const ComercialPage: React.FC = () => {
               </span>
             ),
           },
-          ...(canCreateOrders
-            ? [
-                {
-                  id: 'nuevo_pedido' as const,
-                  label: 'Nuevo Pedido de Venta',
-                  icon: <PlusCircle className="w-4 h-4 shrink-0" />,
-                },
-              ]
-            : []),
           {
             id: 'clientes',
             label: 'Clientes',
@@ -1086,7 +1091,7 @@ export const ComercialPage: React.FC = () => {
               </span>
             ),
           },
-        ] as ModuleTabItem<'programacion' | 'nuevo_pedido' | 'clientes' | 'monitoreo'>[])}
+        ] as ModuleTabItem<'programacion' | 'clientes' | 'monitoreo'>[])}
       />
 
       {/* ========================================================================= */}
@@ -1192,6 +1197,17 @@ export const ComercialPage: React.FC = () => {
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               )}
+
+              {canCreateOrders && (
+                <Button
+                  type="button"
+                  onClick={() => setIsNewOrderModalOpen(true)}
+                  className="bg-red-600 hover:bg-red-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-sm shadow-red-600/20"
+                >
+                  <PlusCircle className="w-4 h-4 shrink-0" />
+                  <span>Nuevo pedido</span>
+                </Button>
+              )}
             </div>
           </div>
 
@@ -1221,7 +1237,20 @@ export const ComercialPage: React.FC = () => {
                         </div>
                         {orders.length === 0 && (
                           <div className="text-[11px] mt-1 text-slate-400">
-                            Registre el primer pedido desde la pestaña "Nuevo Pedido de Venta".
+                            Registre el primer pedido haciendo clic en el botón &quot;+ Nuevo pedido&quot;.
+                          </div>
+                        )}
+                        {canCreateOrders && (
+                          <div className="mt-3">
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => setIsNewOrderModalOpen(true)}
+                              className="bg-red-600 hover:bg-red-700 text-white font-bold text-xs px-3.5 py-2 rounded-xl inline-flex items-center gap-1.5 shadow-sm shadow-red-600/20"
+                            >
+                              <PlusCircle className="w-3.5 h-3.5" />
+                              <span>+ Nuevo pedido</span>
+                            </Button>
                           </div>
                         )}
                       </td>
@@ -1310,19 +1339,16 @@ export const ComercialPage: React.FC = () => {
       )}
 
       {/* ========================================================================= */}
-      {/* PESTAÑA 2: NUEVO PEDIDO DE VENTA                                          */}
+      {/* MODAL: NUEVO PEDIDO                                                       */}
       {/* ========================================================================= */}
-      {activeTab === 'nuevo_pedido' && (
-        <div className="max-w-3xl mx-auto bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 shadow-xs space-y-6">
-          <div className="pb-3 border-b border-slate-100 dark:border-slate-800">
-            <h2 className="text-lg font-black text-slate-950 dark:text-white flex items-center gap-2">
-              <PlusCircle className="w-5 h-5 text-red-600" />
-              <span>Captura de Pedido de Venta</span>
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Complete los datos acordados con el cliente. Al registrar, ingresará a la Programación para revisión y aprobación del Gestor Comercial.
-            </p>
-          </div>
+      <Modal
+        isOpen={isNewOrderModalOpen}
+        onClose={() => setIsNewOrderModalOpen(false)}
+        title="Nuevo pedido"
+        description="Complete los datos del requerimiento comercial. Al registrar, ingresará a la Programación para revisión y aprobación del Gestor Comercial."
+        size="2xl"
+      >
+        <div className="space-y-5 py-2">
 
           {formError && (
             <div className="p-3.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-xl text-xs text-red-700 dark:text-red-300 font-bold flex items-center gap-2">
@@ -1332,24 +1358,25 @@ export const ComercialPage: React.FC = () => {
           )}
 
           <div className="space-y-4">
-            {/* 1. Cliente */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">
-                  Cliente Autorizado *
-                </label>
-                <button
-                  type="button"
-                  onClick={handleOpenNewClientModal}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-red-600 hover:text-red-700 dark:text-red-400 hover:underline transition-colors"
-                  title="Registrar nuevo cliente en catálogo"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  <span>+ Nuevo Cliente</span>
-                </button>
-              </div>
+            {/* Cabecera del Pedido: Cliente | Fecha solicitada | Observaciones */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 items-start">
+              {/* 1. Cliente */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Cliente *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleOpenNewClientModal}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 hover:text-red-700 dark:text-red-400 hover:underline transition-colors"
+                    title="Registrar nuevo cliente en catálogo"
+                  >
+                    <PlusCircle className="w-3 h-3" />
+                    <span>+ Nuevo</span>
+                  </button>
+                </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <select
                   value={selectedClientId}
                   onChange={(e) => {
@@ -1359,9 +1386,10 @@ export const ComercialPage: React.FC = () => {
                       handleSelectClient(e.target.value);
                     }
                   }}
-                  className="w-full px-3.5 py-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-red-600"
+                  className="w-full h-10 px-3 py-2 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-red-600"
+                  required
                 >
-                  <option value="">-- Seleccionar del Catálogo ({clients.length} clientes) --</option>
+                  <option value="">Seleccionar cliente...</option>
                   <option value="__NEW__" className="text-red-600 font-bold bg-red-50 dark:bg-red-950/40">
                     ➕ + Registrar Nuevo Cliente en Catálogo...
                   </option>
@@ -1371,210 +1399,61 @@ export const ComercialPage: React.FC = () => {
                     </option>
                   ))}
                 </select>
-
-                <Input
-                  type="text"
-                  placeholder="O escribir nombre de cliente..."
-                  value={clientName}
-                  onChange={(e) => {
-                    setClientName(e.target.value);
-                    if (selectedClientId) setSelectedClientId('');
-                  }}
-                  className="text-xs"
-                  required
-                />
               </div>
 
-              {selectedClientId && (
-                <div className="mt-1.5 flex items-center gap-2 text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                  <CheckCircle className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    Cliente en catálogo &bull; RUC: {clientTaxId || 'S/N'} &bull; Zona: {zoneCode}
-                    {clients.find((c) => c.id === selectedClientId)?.address && (
-                      <span className="font-bold text-slate-900 dark:text-slate-100">
-                        {' '}&bull; Entrega: {clients.find((c) => c.id === selectedClientId)?.address}
-                      </span>
-                    )}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* 2. RUC / DNI y Zona */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              {/* 2. Fecha solicitada */}
               <div>
-                <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-1">
-                  RUC / Documento Tributario
-                </label>
-                <Input
-                  type="text"
-                  placeholder="Ej: 20548963211"
-                  value={clientTaxId}
-                  onChange={(e) => setClientTaxId(e.target.value)}
-                  className="text-xs"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-1">
-                  Zona de Entrega Comercial *
-                </label>
-                <select
-                  value={zoneCode}
-                  onChange={(e) => setZoneCode(e.target.value)}
-                  className="w-full px-3.5 py-2.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-red-600"
-                >
-                  <option value="METROPOLITANA">Metropolitana (Lima)</option>
-                  <option value="NORTE">Zona Norte</option>
-                  <option value="CENTRO">Zona Centro</option>
-                  <option value="SUR">Zona Sur</option>
-                </select>
-              </div>
-            </div>
-
-            {/* 2.1 Punto de Entrega y Coordenadas Satelitales */}
-            <div className="p-4 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700/80 space-y-3.5">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-black text-slate-900 dark:text-slate-100 uppercase tracking-wider flex items-center gap-1.5">
-                  <MapPin className="w-4 h-4 text-red-600" />
-                  <span>Punto de Entrega & Coordenadas Satelitales (Descarga) *</span>
-                </label>
-                {selectedClientData ? (
-                  <button
-                    type="button"
-                    onClick={() => applyClientDeliveryData(selectedClientData)}
-                    className="text-[10px] font-bold text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
-                    title="Restaurar la dirección y coordenadas registradas en la ficha del cliente"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    <span>Usar datos del cliente</span>
-                  </button>
-                ) : (
-                  <span className="text-[10px] font-bold text-slate-400">
-                    Destino físico del camión
-                  </span>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Dirección / Punto de Descarga del Cliente *
-                </label>
-                <Input
-                  type="text"
-                  placeholder="Ej: Mercado Mayorista Santa Anita, Rampa 2 - Puesto 45 (o Av. Ejemplo 123)"
-                  value={deliveryAddress}
-                  onChange={(e) => setDeliveryAddress(e.target.value)}
-                  className="text-xs font-medium"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-                <div className="sm:col-span-1">
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Pegar desde Google Maps:
-                  </label>
-                  <Input
-                    type="text"
-                    placeholder="Ej: -12.046374, -77.042793"
-                    value={rawCoordsInput}
-                    onChange={(e) => handleParseDeliveryCoords(e.target.value)}
-                    className="text-xs font-mono font-medium"
-                  />
-                  <span className="text-[9.5px] text-slate-400 block mt-0.5">
-                    Clic derecho en Google Maps &rarr; copiar
-                  </span>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Latitud (WGS84):
-                  </label>
-                  <Input
-                    type="number"
-                    step="any"
-                    placeholder="Ej: -12.046374"
-                    value={deliveryLat}
-                    onChange={(e) => setDeliveryLat(e.target.value)}
-                    className="text-xs font-mono font-bold"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Longitud (WGS84):
-                  </label>
-                  <Input
-                    type="number"
-                    step="any"
-                    placeholder="Ej: -77.042793"
-                    value={deliveryLng}
-                    onChange={(e) => setDeliveryLng(e.target.value)}
-                    className="text-xs font-mono font-bold"
-                  />
-                </div>
-              </div>
-
-              {selectedClientData &&
-                (selectedClientData.latitude === null ||
-                  selectedClientData.latitude === undefined ||
-                  selectedClientData.longitude === null ||
-                  selectedClientData.longitude === undefined) && (
-                  <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 leading-relaxed">
-                    El cliente "{selectedClientData.business_name}" no tiene coordenadas registradas. Ingréselas aquí para este pedido
-                    o actualice su ficha en la pestaña Clientes.
-                  </p>
-                )}
-
-              {deliveryLat && deliveryLng && (
-                <div className="flex items-center justify-between text-xs font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 p-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800">
-                  <span className="flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Coordenadas fijadas: {deliveryLat}, {deliveryLng}</span>
-                  </span>
-                  <a
-                    href={`https://www.google.com/maps?q=${deliveryLat},${deliveryLng}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] text-emerald-800 dark:text-emerald-300 underline font-black inline-flex items-center gap-1"
-                  >
-                    <span>Verificar en Google Maps</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-              )}
-            </div>
-
-            {/* 3. Fecha de Creación del Pedido */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-1">
-                  Fecha de Creación del Pedido *
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Fecha solicitada *
                 </label>
                 <Input
                   type="date"
                   value={targetDeliveryDate}
                   readOnly
                   aria-readonly="true"
-                  className="text-xs font-mono font-bold bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 cursor-not-allowed"
+                  className="h-10 text-xs font-medium bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 cursor-not-allowed"
                   required
                 />
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
-                  Fecha automática de registro (solo lectura).
-                </p>
+              </div>
+
+              {/* 3. Observaciones */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Observaciones
+                </label>
+                <Input
+                  type="text"
+                  placeholder="Observaciones o notas del pedido..."
+                  value={orderNotes}
+                  onChange={(e) => setOrderNotes(e.target.value)}
+                  className="h-10 text-xs font-medium"
+                />
               </div>
             </div>
 
-            {/* 4. Líneas de Pedido (Línea 1, Línea 2, ...) */}
+            {selectedClientId && (
+              <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 font-medium">
+                <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>
+                  Cliente: <strong>{clientName}</strong> &bull; RUC: {clientTaxId || 'S/N'} &bull; Zona: {zoneCode}
+                  {clients.find((c) => c.id === selectedClientId)?.address && (
+                    <span>
+                      {' '}&bull; Entrega: {clients.find((c) => c.id === selectedClientId)?.address}
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
+
+            {/* Líneas de Pedido */}
             <div className="space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
                 <div>
                   <h4 className="text-xs font-black text-slate-900 dark:text-slate-100 uppercase tracking-wider">
-                    Líneas de Pedido ({orderLinesSummary.lines.length})
+                    Líneas de Pedido ({orderLines.length})
                   </h4>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Agrega una línea por cada requerimiento de cantidad y sexo para este cliente.
+                    Ingresa las líneas de requerimiento comercial para este pedido.
                   </p>
                 </div>
 
@@ -1585,172 +1464,184 @@ export const ComercialPage: React.FC = () => {
                   className="bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-slate-200 text-white dark:text-slate-900 font-bold text-xs px-3 py-1.5 rounded-xl flex items-center gap-1.5 self-start sm:self-auto"
                 >
                   <PlusCircle className="w-3.5 h-3.5" />
-                  <span>Agregar Línea</span>
+                  <span>Agregar línea</span>
                 </Button>
               </div>
 
               <div className="space-y-3">
-                {orderLinesSummary.lines.map((line, index) => (
+                {orderLines.map((line, idx) => (
                   <div
                     key={line.id}
-                    className="p-4 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3"
+                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 p-4 space-y-3"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-slate-900 dark:text-slate-100">
-                        <span className="w-5 h-5 rounded-md bg-red-600 text-white text-[11px] flex items-center justify-center font-mono">
-                          {index + 1}
-                        </span>
-                        <span>Línea {index + 1}</span>
-                      </span>
-
-                      {orderLinesSummary.lines.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveOrderLine(line.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 transition-colors"
-                          title={`Quitar Línea ${index + 1}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Quitar</span>
-                        </button>
-                      )}
+                    <div>
+                      <div className="text-xs font-black text-slate-900 dark:text-white">
+                        Línea {idx + 1}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Ingresa pollos o jabas y la densidad. El último campo de cantidad editado determina el cálculo; las jabas se redondean hacia arriba.
+                      </div>
                     </div>
 
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-start">
-                      {/* Cantidad de Aves */}
-                      <div className="md:col-span-4">
-                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1">
-                          Cantidad de Aves *
+                    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 items-end">
+                      {/* 1. Nro. de pollos */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Nro. de pollos
                         </label>
                         <Input
                           type="number"
-                          min="1"
-                          step="50"
-                          placeholder="Ej: 3000"
-                          value={line.requestedQuantityStr}
-                          onChange={(e) =>
-                            handleUpdateOrderLine(line.id, { requestedQuantityStr: e.target.value })
-                          }
-                          className="text-sm font-mono font-black"
+                          min={1}
+                          value={line.birdsStr}
+                          onChange={(e) => handleUpdateOrderLine(line.id, 'birdsStr', e.target.value)}
+                          placeholder="300"
+                          className="h-9 text-xs bg-white dark:bg-slate-900"
                           required
                         />
                       </div>
 
-                      {/* Sexo: Macho o Hembras */}
-                      <div className="md:col-span-4">
-                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1">
-                          Sexo del Lote *
-                        </label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateOrderLine(line.id, { sexPreference: 'MACHO' })}
-                            className={`py-2 px-3 rounded-xl border text-xs font-extrabold transition-all ${
-                              line.sexPreference === 'MACHO'
-                                ? 'bg-blue-600 text-white border-blue-600 shadow-xs shadow-blue-600/30'
-                                : 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 border-slate-200 dark:border-slate-700 hover:border-blue-300'
-                            }`}
-                          >
-                            Macho
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateOrderLine(line.id, { sexPreference: 'HEMBRA' })}
-                            className={`py-2 px-3 rounded-xl border text-xs font-extrabold transition-all ${
-                              line.sexPreference === 'HEMBRA'
-                                ? 'bg-rose-600 text-white border-rose-600 shadow-xs shadow-rose-600/30'
-                                : 'bg-white dark:bg-slate-800 text-rose-700 dark:text-rose-300 border-slate-200 dark:border-slate-700 hover:border-rose-300'
-                            }`}
-                          >
-                            Hembras
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Densidad (solo lectura) y Jaulas Estimadas */}
-                      <div className="md:col-span-2">
-                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1">
-                          Densidad (aves/jla)
+                      {/* 2. Nro. de jabas */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Nro. de jabas
                         </label>
                         <Input
                           type="number"
-                          value={line.density}
-                          readOnly
-                          aria-readonly="true"
-                          className="text-sm font-mono font-black bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 cursor-not-allowed text-center"
+                          min={1}
+                          value={line.cagesStr}
+                          onChange={(e) => handleUpdateOrderLine(line.id, 'cagesStr', e.target.value)}
+                          placeholder="38"
+                          className="h-9 text-xs bg-white dark:bg-slate-900"
                         />
                       </div>
 
-                      <div className="md:col-span-2">
-                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1">
-                          Jaulas Est.
+                      {/* 3. Densidad (pollos/jaba) */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Densidad (pollos/jaba)
                         </label>
-                        <div className="h-9 px-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-center font-mono font-black text-sm text-red-600 dark:text-red-400">
-                          {line.cagesNeeded.toLocaleString()}
-                        </div>
+                        <Input
+                          type="number"
+                          min={MIN_DENSITY}
+                          max={MAX_DENSITY}
+                          value={line.densityStr}
+                          onChange={(e) => handleUpdateOrderLine(line.id, 'densityStr', e.target.value)}
+                          placeholder="8"
+                          className="h-9 text-xs bg-white dark:bg-slate-900"
+                        />
+                      </div>
+
+                      {/* 4. Sexo */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Sexo
+                        </label>
+                        <select
+                          value={line.sexPreference}
+                          onChange={(e) => handleUpdateOrderLine(line.id, 'sexPreference', e.target.value)}
+                          className="w-full h-9 px-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-slate-100"
+                        >
+                          <option value="MACHO">MACHO</option>
+                          <option value="HEMBRA">HEMBRA</option>
+                        </select>
+                      </div>
+
+                      {/* 5. Peso mínimo (kg) - Solo Hembras */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Peso mínimo (kg)
+                        </label>
+                        <Input
+                          type="number"
+                          step="0.05"
+                          min="0.5"
+                          disabled={line.sexPreference !== 'HEMBRA'}
+                          value={line.sexPreference === 'HEMBRA' ? line.minWeightStr : ''}
+                          onChange={(e) => handleUpdateOrderLine(line.id, 'minWeightStr', e.target.value)}
+                          placeholder={line.sexPreference === 'HEMBRA' ? '2.8' : '—'}
+                          className={`h-9 text-xs ${
+                            line.sexPreference !== 'HEMBRA'
+                              ? 'bg-slate-100 dark:bg-slate-800/60 text-slate-400 cursor-not-allowed'
+                              : 'bg-white dark:bg-slate-900'
+                          }`}
+                        />
+                      </div>
+
+                      {/* 6. Peso máximo (kg) - Solo Hembras */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Peso máximo (kg)
+                        </label>
+                        <Input
+                          type="number"
+                          step="0.05"
+                          min="0.5"
+                          disabled={line.sexPreference !== 'HEMBRA'}
+                          value={line.sexPreference === 'HEMBRA' ? line.maxWeightStr : ''}
+                          onChange={(e) => handleUpdateOrderLine(line.id, 'maxWeightStr', e.target.value)}
+                          placeholder={line.sexPreference === 'HEMBRA' ? '3.2' : '—'}
+                          className={`h-9 text-xs ${
+                            line.sexPreference !== 'HEMBRA'
+                              ? 'bg-slate-100 dark:bg-slate-800/60 text-slate-400 cursor-not-allowed'
+                              : 'bg-white dark:bg-slate-900'
+                          }`}
+                        />
+                      </div>
+
+                      {/* 7. Observaciones de la línea */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                          Observaciones de la línea
+                        </label>
+                        <Input
+                          type="text"
+                          value={line.notes}
+                          onChange={(e) => handleUpdateOrderLine(line.id, 'notes', e.target.value)}
+                          placeholder="Opcional..."
+                          className="h-9 text-xs bg-white dark:bg-slate-900"
+                        />
                       </div>
                     </div>
 
-                    {/* Rango de Peso Opcional (solo permitido para Hembras; en Machos no aplica) */}
-                    {line.sexPreference === 'HEMBRA' && (
-                      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-700/80 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-1">
-                            Peso Mínimo (kg) — Opcional
-                          </label>
-                          <Input
-                            type="number"
-                            step="0.05"
-                            min="1.0"
-                            placeholder="Opcional ej: 2.15"
-                            value={line.minWeightStr}
-                            onChange={(e) =>
-                              handleUpdateOrderLine(line.id, { minWeightStr: e.target.value })
-                            }
-                            className="text-xs font-mono font-bold"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[10.5px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-wider mb-1">
-                            Peso Máximo (kg) — Opcional
-                          </label>
-                          <Input
-                            type="number"
-                            step="0.05"
-                            min="1.0"
-                            placeholder="Opcional ej: 2.35"
-                            value={line.maxWeightStr}
-                            onChange={(e) =>
-                              handleUpdateOrderLine(line.id, { maxWeightStr: e.target.value })
-                            }
-                            className="text-xs font-mono font-bold"
-                          />
-                        </div>
-                      </div>
-                    )}
+                    <div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={orderLines.length <= 1}
+                        onClick={() => handleRemoveOrderLine(line.id)}
+                        className="h-8 px-3 text-xs font-bold bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                      >
+                        Quitar línea
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
 
               <div className="p-3 bg-slate-100/80 dark:bg-slate-800/80 rounded-xl border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-bold text-slate-600 dark:text-slate-300">
-                  Densidad automática según Zona <strong>{zoneCode}</strong> (solo lectura desde Administración).
+                  Total pedido: {orderLinesSummary.totalBirds.toLocaleString()} pollos &middot; {orderLinesSummary.totalCages.toLocaleString()} jabas
                 </span>
-                <div className="flex items-center gap-4 font-mono font-black">
-                  <span className="text-slate-900 dark:text-slate-100">
-                    Total Aves: {orderLinesSummary.totalBirds.toLocaleString()}
-                  </span>
-                  <span className="text-red-600 dark:text-red-400">
-                    Total Jaulas: {orderLinesSummary.totalCages.toLocaleString()}
-                  </span>
-                </div>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Densidad base según Zona <strong>{zoneCode}</strong> (configurable por línea).
+                </span>
               </div>
             </div>
           </div>
 
           {/* Botones de Envío */}
           <div className="pt-4 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-end gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isSubmitting}
+              onClick={() => setIsNewOrderModalOpen(false)}
+              className="w-full sm:w-auto text-xs font-bold text-slate-700 dark:text-slate-300"
+            >
+              Cancelar
+            </Button>
+
             <Button
               type="button"
               variant="outline"
@@ -1773,7 +1664,7 @@ export const ComercialPage: React.FC = () => {
             </Button>
           </div>
         </div>
-      )}
+      </Modal>
 
       {/* ========================================================================= */}
       {/* PESTAÑA 3: CATÁLOGO DE CLIENTES Y PUNTOS DE ENTREGA                       */}
@@ -2434,14 +2325,6 @@ export const ComercialPage: React.FC = () => {
           size="md"
         >
           <form onSubmit={handleSaveNewClient} className="space-y-4 text-xs">
-            <div className="p-3 bg-red-50/70 dark:bg-red-950/30 rounded-xl border border-red-200 dark:border-red-900/50 flex items-start gap-2.5">
-              <UserPlus className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-              <div className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                <strong>Catálogo Comercial:</strong> Registre el cliente para incorporarlo al directorio oficial.
-                Al guardar, se auto-seleccionará automáticamente en el formulario del pedido.
-              </div>
-            </div>
-
             {newClientError && (
               <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-900 rounded-xl text-red-700 dark:text-red-300 font-bold flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
@@ -2564,39 +2447,6 @@ export const ComercialPage: React.FC = () => {
                   Recomendado: regístrelas ahora para que cada pedido de este cliente cargue solo su punto de entrega.
                   En Google Maps: clic derecho sobre el punto → copiar coordenadas.
                 </p>
-              </div>
-
-              {/* Rango de peso habitual del cliente (opcional) */}
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-200 dark:border-slate-700">
-                <span className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
-                  Rango de Peso Habitual del Cliente (kg)
-                </span>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[10px] text-slate-500 mb-0.5">Peso Mín (kg)</label>
-                    <Input
-                      type="number"
-                      step="0.05"
-                      min="1.0"
-                      max="4.0"
-                      value={newClientMinWeight}
-                      onChange={(e) => setNewClientMinWeight(e.target.value)}
-                      className="text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] text-slate-500 mb-0.5">Peso Máx (kg)</label>
-                    <Input
-                      type="number"
-                      step="0.05"
-                      min="1.0"
-                      max="4.0"
-                      value={newClientMaxWeight}
-                      onChange={(e) => setNewClientMaxWeight(e.target.value)}
-                      className="text-xs"
-                    />
-                  </div>
-                </div>
               </div>
             </div>
 
@@ -2753,40 +2603,16 @@ export const ComercialPage: React.FC = () => {
               </p>
             </div>
 
-            {/* Pesos preferentes y estado */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-end">
-              <div>
-                <label className="block text-[10px] text-slate-500 mb-0.5">Peso Mín (kg)</label>
-                <Input
-                  type="number"
-                  step="0.05"
-                  min="1.0"
-                  max="4.0"
-                  value={editClientForm.min_weight}
-                  onChange={(e) => setEditClientForm((f) => ({ ...f, min_weight: e.target.value }))}
-                  className="text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] text-slate-500 mb-0.5">Peso Máx (kg)</label>
-                <Input
-                  type="number"
-                  step="0.05"
-                  min="1.0"
-                  max="4.0"
-                  value={editClientForm.max_weight}
-                  onChange={(e) => setEditClientForm((f) => ({ ...f, max_weight: e.target.value }))}
-                  className="text-xs"
-                />
-              </div>
-              <label className="flex items-center gap-2 pb-2 cursor-pointer">
+            {/* Estado del cliente */}
+            <div className="pt-1">
+              <label className="flex items-center gap-2 cursor-pointer p-2 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200 dark:border-slate-700">
                 <input
                   type="checkbox"
                   checked={editClientForm.is_active}
                   onChange={(e) => setEditClientForm((f) => ({ ...f, is_active: e.target.checked }))}
-                  className="w-4 h-4 accent-red-600"
+                  className="w-4 h-4 accent-red-600 rounded"
                 />
-                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Cliente activo</span>
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Cliente activo en directorio</span>
               </label>
             </div>
 

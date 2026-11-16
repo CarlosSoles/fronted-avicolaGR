@@ -1246,6 +1246,38 @@ export const GestionComercialPage: React.FC = () => {  const { user } = useAuth(
               </div>
             </div>
 
+            {approvingOrder.notes && (
+              <div className="p-3 bg-amber-50/90 dark:bg-amber-950/40 rounded-xl border border-amber-200 dark:border-amber-900/60 text-xs">
+                <div className="flex items-center gap-1.5 font-bold text-amber-900 dark:text-amber-200 mb-1">
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>Observaciones del Pedido:</span>
+                </div>
+                <p className="text-slate-800 dark:text-slate-200 font-medium italic whitespace-pre-wrap">
+                  {approvingOrder.notes}
+                </p>
+              </div>
+            )}
+
+            {approvingOrder.order_lines && approvingOrder.order_lines.length > 0 && approvingOrder.order_lines.some((l) => l.notes) && (
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700 text-xs space-y-1.5">
+                <span className="font-bold text-slate-700 dark:text-slate-300 block text-[11px] uppercase tracking-wider">
+                  Observaciones específicas por línea:
+                </span>
+                <div className="space-y-1">
+                  {approvingOrder.order_lines.map((l, i) => (
+                    l.notes ? (
+                      <div key={l.id || i} className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-200">
+                        <span className="font-bold text-slate-500">Línea {i + 1} ({l.requested_quantity?.toLocaleString()} {l.sex_preference}):</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-900/40 font-medium">
+                          📝 {l.notes}
+                        </span>
+                      </div>
+                    ) : null
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Asistente Inteligente ROXI para el Gestor Comercial */}
             <RoxiCopilotCard
               payload={{
@@ -1754,6 +1786,18 @@ export const GestionComercialPage: React.FC = () => {  const { user } = useAuth(
                   </div>
                 </div>
               </div>
+
+              {detailTab === 'resumen' && detailOrder.notes && (
+                <div className="p-3.5 bg-amber-50/90 dark:bg-amber-950/40 rounded-2xl border border-amber-200/90 dark:border-amber-900/60 text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-900 dark:text-amber-200 mb-1">
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span className="uppercase tracking-wider text-[10.5px]">Observaciones del Pedido:</span>
+                  </div>
+                  <p className="text-slate-800 dark:text-slate-200 font-medium italic whitespace-pre-wrap leading-relaxed">
+                    {detailOrder.notes}
+                  </p>
+                </div>
+              )}
 
               {/* 3. ESPECIFICACIONES TÉCNICAS Y VOLUMETRÍA DEL PEDIDO */}
               <div

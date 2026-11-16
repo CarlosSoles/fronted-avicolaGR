@@ -795,8 +795,8 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
                                 {Number(line.max_weight_kg).toFixed(1)} kg &middot;{' '}
                                 {line.density_birds_per_cage}/jaba &middot; {cages} jabas
                                 {line.notes && (
-                                  <span className="text-[10.5px] text-slate-400 ml-1">
-                                    ({line.notes})
+                                  <span className="inline-flex items-center ml-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-900/40 font-medium">
+                                    📝 {line.notes}
                                   </span>
                                 )}
                               </div>
@@ -817,8 +817,9 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
                             </div>
                           )}
                           {order.notes && (
-                            <div className="text-[10.5px] text-slate-400 italic">
-                              Obs: {order.notes}
+                            <div className="mt-1 px-2 py-1 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 text-[11px] text-amber-900 dark:text-amber-200 font-medium flex items-start gap-1">
+                              <span className="font-bold shrink-0">Obs:</span>
+                              <span className="italic">{order.notes}</span>
                             </div>
                           )}
                         </div>
