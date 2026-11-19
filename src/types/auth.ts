@@ -5,6 +5,7 @@ export type UserRole =
   | 'vendedor'
   | 'gestor_comercial'
   | 'gerente_comercial'
+  | 'gerente_general'
   | 'controlador_flota';
 
 export interface UserProfile {

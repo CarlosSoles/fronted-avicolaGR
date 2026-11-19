@@ -192,6 +192,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             email: 'areacomercial@avicola.gr',
             role: 'vendedor',
           },
+          gerente: {
+            username: 'gerente',
+            full_name: 'Gerencia General',
+            email: 'gerente@avicolagr.com',
+            role: 'gerente_general',
+          },
         };
 
         const lookupKey = cleanUser.toLowerCase().replace(/^@/, '');

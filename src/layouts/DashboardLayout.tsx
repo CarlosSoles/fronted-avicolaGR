@@ -22,6 +22,7 @@ import {
   Bell,
   User,
   Truck,
+  BarChart3,
 } from 'lucide-react';
 
 export const DashboardLayout: React.FC = () => {
@@ -64,6 +65,7 @@ export const DashboardLayout: React.FC = () => {
     gestor_comercial: { label: 'Gestor Comercial', color: 'blue' },
     gerente_comercial: { label: 'Gerente Comercial', color: 'purple' },
     vendedor: { label: 'Vendedor', color: 'slate' },
+    gerente_general: { label: 'Gerente General', color: 'emerald' },
     controlador_flota: { label: 'Controlador de Flota', color: 'emerald' },
     admin_sistema: { label: 'Administrador Maestro', color: 'slate' },
   };
@@ -104,6 +106,13 @@ export const DashboardLayout: React.FC = () => {
       sublabel: 'Transporte & Distribución',
       icon: Truck,
       allowedRoles: ['controlador_flota', 'admin_sistema'],
+    },
+    {
+      to: '/gerencia-general',
+      label: 'Gerencia General',
+      sublabel: 'Reportes & Analítica 360°',
+      icon: BarChart3,
+      allowedRoles: ['gerente_general', 'admin_sistema'],
     },
   ];
 

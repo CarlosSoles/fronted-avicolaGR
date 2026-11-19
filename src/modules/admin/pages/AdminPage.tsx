@@ -86,6 +86,12 @@ const ROLE_DEFINITIONS: Record<
     color: 'purple',
     badgeClass: 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-400 dark:border-purple-900/60',
   },
+  gerente_general: {
+    label: 'Gerente General',
+    description: 'Acceso a tableros integrales 360°, reportes analíticos consolidados y ROXI Copilot Ejecutivo.',
+    color: 'emerald',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
+  },
   vendedor: {
     label: 'Vendedor Comercial',
     description: 'Captura y registro de pedidos de clientes en rutas comerciales.',
@@ -180,6 +186,15 @@ export const OFFICIAL_DEFAULT_USERS: UserProfile[] = [
     role: 'registrador_pecuario',
     is_active: true,
     created_at: '2026-10-28T08:00:00Z',
+  },
+  {
+    id: '00000000-0000-0000-0000-000000000099',
+    username: 'gerente',
+    email: 'gerente@avicolagr.com',
+    full_name: 'Gerente General de la Avícola',
+    role: 'gerente_general',
+    is_active: true,
+    created_at: '2026-11-01T08:00:00Z',
   },
 ];
 
@@ -832,6 +847,7 @@ export const AdminPage: React.FC = () => {
                 <option value="registrador_pecuario">Registrador Granja</option>
                 <option value="gestor_comercial">Gestor Comercial</option>
                 <option value="gerente_comercial">Gerente Comercial</option>
+                <option value="gerente_general">Gerente General</option>
                 <option value="vendedor">Vendedor Comercial</option>
                 <option value="controlador_flota">Controlador de Flota</option>
               </select>
@@ -1336,6 +1352,7 @@ export const AdminPage: React.FC = () => {
               <option value="registrador_pecuario">Registrador Granja (Pesajes y Especiales)</option>
               <option value="gestor_comercial">Gestor Comercial (Gestión Comercial)</option>
               <option value="gerente_comercial">Gerente Comercial (Aprobaciones y Reportes)</option>
+              <option value="gerente_general">Gerente General (Reportes &amp; Analítica 360°)</option>
               <option value="vendedor">Vendedor Comercial (Área Comercial / Pedidos)</option>
               <option value="controlador_flota">Controlador de Flota (Control de Flota &amp; Transporte)</option>
               <option value="admin_sistema">Administrador TI (Acceso Completo &amp; Admin)</option>
@@ -1434,6 +1451,7 @@ export const AdminPage: React.FC = () => {
                   <option value="registrador_pecuario">Registrador Granja</option>
                   <option value="gestor_comercial">Gestor Comercial</option>
                   <option value="gerente_comercial">Gerente Comercial</option>
+                  <option value="gerente_general">Gerente General</option>
                   <option value="vendedor">Vendedor Comercial</option>
                   <option value="controlador_flota">Controlador de Flota</option>
                   <option value="admin_sistema">Administrador TI</option>

@@ -40,6 +40,11 @@ const NotificationsPage = lazy(() =>
     default: m.NotificationsPage,
   }))
 );
+const GerenciaGeneralPage = lazy(() =>
+  import('../modules/gerencia_general/pages/GerenciaGeneralPage').then((m) => ({
+    default: m.GerenciaGeneralPage,
+  }))
+);
 
 const RouteFallback: React.FC = () => (
   <div className="min-h-[60vh] flex flex-col items-center justify-center gap-2 text-slate-500">
@@ -60,6 +65,8 @@ export const getDefaultRouteForRole = (role?: UserRole): string => {
       return '/gestion-comercial';
     case 'vendedor':
       return '/comercial';
+    case 'gerente_general':
+      return '/gerencia-general';
     case 'controlador_flota':
       return '/control-flota';
     default:
@@ -150,6 +157,14 @@ export const AppRoutes: React.FC = () => {
           element={
             <ProtectedRoute allowedRoles={['controlador_flota', 'admin_sistema']}>
               <ControlFlotaPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/gerencia-general"
+          element={
+            <ProtectedRoute allowedRoles={['gerente_general', 'admin_sistema']}>
+              <GerenciaGeneralPage />
             </ProtectedRoute>
           }
         />
