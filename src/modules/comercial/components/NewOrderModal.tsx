@@ -23,7 +23,10 @@ import {
   computeCages,
   clampDensity,
   MIN_DENSITY,
+  MIN_DENSITY_MACHO,
+  MIN_DENSITY_HEMBRA,
   MAX_DENSITY,
+  getMinDensityForSex,
 } from '@/types/comercial';
 import { apiClient } from '@/lib/api';
 import { sanitizePeruCoordinates } from '@/modules/gerencia/components/gps/gpsRoutesData';
@@ -177,17 +180,25 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
 
     for (let i = 0; i < orderLines.length; i++) {
       const line = orderLines[i];
-      const qty = parseInt(line.birdsStr, 10) || 0;
-      if (qty <= 0) {
-        setFormError(`Línea ${i + 1}: el Nro. de pollos debe ser mayor a 0.`);
+      const cagesNum = parseInt(line.cagesStr, 10) || 0;
+      if (cagesNum <= 0) {
+        setFormError(`Línea ${i + 1}: el Nro. de jabas debe ser mayor a 0.`);
         return;
       }
+
+      const minRequiredDensity = getMinDensityForSex(line.sexPreference);
       const densityNum =
         parseInt(line.densityStr, 10) || resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference);
-      if (!Number.isFinite(densityNum) || densityNum < MIN_DENSITY || densityNum > MAX_DENSITY) {
+      if (!Number.isFinite(densityNum) || densityNum < minRequiredDensity || densityNum > MAX_DENSITY) {
         setFormError(
-          `Línea ${i + 1}: la densidad configurada (${densityNum}) debe estar entre ${MIN_DENSITY} y ${MAX_DENSITY} aves por jaula.`
+          `Línea ${i + 1}: la densidad para ${line.sexPreference === 'HEMBRA' ? 'Hembras debe ser mínimo 10' : 'Machos debe ser mínimo 8'} aves por jaula (máximo ${MAX_DENSITY}).`
         );
+        return;
+      }
+
+      const calculatedBirds = cagesNum * densityNum;
+      if (calculatedBirds <= 0) {
+        setFormError(`Línea ${i + 1}: el Nro. de pollos calculado debe ser mayor a 0.`);
         return;
       }
 
@@ -234,10 +245,12 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
     setIsSubmitting(true);
     try {
       const builtLines = orderLines.map((line, idx) => {
-        const qty = parseInt(line.birdsStr, 10) || 0;
+        const cagesNum = parseInt(line.cagesStr, 10) || 0;
+        const minReq = getMinDensityForSex(line.sexPreference);
         const densityNum =
-          parseInt(line.densityStr, 10) || resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference);
-        const cagesNum = parseInt(line.cagesStr, 10) || computeCages(qty, densityNum);
+          parseInt(line.densityStr, 10) ||
+          Math.max(minReq, resolveZoneDensity(zoneDensities, zoneCode, line.sexPreference));
+        const qty = cagesNum * densityNum;
         const includeWeight =
           line.sexPreference === 'HEMBRA' &&
           line.minWeightStr.trim() !== '' &&
@@ -452,31 +465,37 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                       Línea {idx + 1}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Ingresa pollos o jabas y la densidad. El último campo de cantidad editado determina el cálculo; las jabas se redondean hacia arriba.
+                      Ingresa el nro. de jabas y la densidad (mínimo 8 para machos, 10 para hembras). El nro. de pollos se calcula automáticamente.
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 items-end">
-                    {/* 1. Nro. de pollos */}
+                    {/* 1. Nro. de pollos (Calculado automáticamente) */}
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Nro. de pollos
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          Nro. de pollos
+                        </label>
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
+                          (Calculado)
+                        </span>
+                      </div>
                       <Input
                         type="number"
-                        min={1}
                         value={line.birdsStr}
-                        onChange={(e) => handleUpdateOrderLine(line.id, 'birdsStr', e.target.value)}
-                        placeholder="300"
-                        className="h-9 text-xs bg-white dark:bg-slate-900"
-                        required
+                        readOnly
+                        aria-readonly="true"
+                        tabIndex={-1}
+                        placeholder="0"
+                        title="Calculado automáticamente: jabas × densidad"
+                        className="h-9 text-xs bg-slate-100 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 font-bold cursor-not-allowed border-dashed"
                       />
                     </div>
 
-                    {/* 2. Nro. de jabas */}
+                    {/* 2. Nro. de jabas (Modificable) */}
                     <div>
                       <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Nro. de jabas
+                        Nro. de jabas *
                       </label>
                       <Input
                         type="number"
@@ -484,23 +503,30 @@ export const NewOrderModal: React.FC<NewOrderModalProps> = ({
                         value={line.cagesStr}
                         onChange={(e) => handleUpdateOrderLine(line.id, 'cagesStr', e.target.value)}
                         placeholder="38"
-                        className="h-9 text-xs bg-white dark:bg-slate-900"
+                        className="h-9 text-xs bg-white dark:bg-slate-900 font-semibold"
+                        required
                       />
                     </div>
 
-                    {/* 3. Densidad (pollos/jaba) */}
+                    {/* 3. Densidad (pollos/jaba) (Modificable) */}
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                        Densidad (pollos/jaba)
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          Densidad (aves/jaba) *
+                        </label>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                          Mín: {line.sexPreference === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO}
+                        </span>
+                      </div>
                       <Input
                         type="number"
-                        min={MIN_DENSITY}
+                        min={line.sexPreference === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO}
                         max={MAX_DENSITY}
                         value={line.densityStr}
                         onChange={(e) => handleUpdateOrderLine(line.id, 'densityStr', e.target.value)}
-                        placeholder="8"
-                        className="h-9 text-xs bg-white dark:bg-slate-900"
+                        placeholder={line.sexPreference === 'HEMBRA' ? '10' : '8'}
+                        className="h-9 text-xs bg-white dark:bg-slate-900 font-semibold"
+                        required
                       />
                     </div>
 

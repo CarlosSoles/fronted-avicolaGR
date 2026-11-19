@@ -14,6 +14,9 @@ import {
   getOrderLines,
   MAX_DENSITY,
   MIN_DENSITY,
+  MIN_DENSITY_MACHO,
+  MIN_DENSITY_HEMBRA,
+  getMinDensityForSex,
   OrderLine,
   OrderUpdatePayload,
   resolveZoneDensity,
@@ -292,27 +295,35 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
       prev.map((line, i) => {
         if (i !== idx) return line;
         const next: EditableLineDraft = { ...line, [field]: value } as EditableLineDraft;
-        const densityNum = Math.max(
-          MIN_DENSITY,
-          Math.min(MAX_DENSITY, parseInt(field === 'densityStr' ? value : next.densityStr, 10) || DEFAULT_DENSITY)
-        );
 
-        if (field === 'birdsStr') {
-          next.lastEdited = 'birds';
-          const birds = parseInt(value, 10) || 0;
-          next.cagesStr = birds > 0 ? String(Math.ceil(birds / densityNum)) : '';
+        if (field === 'sexPreference') {
+          const newSex = value as SexPreference;
+          next.sexPreference = newSex;
+          const minD = getMinDensityForSex(newSex);
+          let d = parseInt(next.densityStr, 10) || minD;
+          if (d < minD) {
+            d = minD;
+            next.densityStr = String(minD);
+          }
+          const cages = parseInt(next.cagesStr, 10) || 0;
+          next.birdsStr = cages > 0 ? String(cages * d) : '0';
         } else if (field === 'cagesStr') {
           next.lastEdited = 'cages';
+          next.cagesStr = value;
           const cages = parseInt(value, 10) || 0;
-          next.birdsStr = cages > 0 ? String(cages * densityNum) : '';
+          const minD = getMinDensityForSex(next.sexPreference);
+          const density = parseInt(next.densityStr, 10) || minD;
+          next.birdsStr = cages > 0 ? String(cages * density) : '0';
         } else if (field === 'densityStr') {
-          if (line.lastEdited === 'cages') {
-            const cages = parseInt(next.cagesStr, 10) || 0;
-            next.birdsStr = cages > 0 ? String(cages * densityNum) : '';
-          } else {
-            const birds = parseInt(next.birdsStr, 10) || 0;
-            next.cagesStr = birds > 0 ? String(Math.ceil(birds / densityNum)) : '';
-          }
+          next.densityStr = value;
+          const density = parseInt(value, 10) || 0;
+          const cages = parseInt(next.cagesStr, 10) || 0;
+          next.birdsStr = cages > 0 && density > 0 ? String(cages * density) : '0';
+        } else if (field === 'birdsStr') {
+          next.lastEdited = 'birds';
+          const birds = parseInt(value, 10) || 0;
+          const density = parseInt(next.densityStr, 10) || getMinDensityForSex(next.sexPreference);
+          next.cagesStr = birds > 0 ? String(Math.ceil(birds / density)) : '';
         }
         return next;
       })
@@ -368,23 +379,35 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
     const builtLines: OrderLine[] = [];
     for (let i = 0; i < formLines.length; i++) {
       const l = formLines[i];
-      const birds = parseInt(l.birdsStr, 10) || 0;
-      const density = clampDensity(parseInt(l.densityStr, 10) || DEFAULT_DENSITY);
+      const cages = parseInt(l.cagesStr, 10) || 0;
+      if (cages <= 0) {
+        setFormError(`Línea ${i + 1}: el Nro. de jabas debe ser mayor a 0.`);
+        return;
+      }
+      const minD = getMinDensityForSex(l.sexPreference);
+      const densityNum = parseInt(l.densityStr, 10) || minD;
+      if (densityNum < minD || densityNum > MAX_DENSITY) {
+        setFormError(
+          `Línea ${i + 1}: la densidad mínima para ${l.sexPreference === 'HEMBRA' ? 'Hembras es 10' : 'Machos es 8'} aves/jaba (máximo ${MAX_DENSITY}).`
+        );
+        return;
+      }
+      const birds = cages * densityNum;
       const minW = parseFloat(l.minWeightStr) || 0;
       const maxW = parseFloat(l.maxWeightStr) || 0;
       if (birds <= 0) {
-        setFormError(`Línea ${i + 1}: ingresa una cantidad de pollos válida mayor a 0.`);
+        setFormError(`Línea ${i + 1}: la cantidad calculada de aves debe ser mayor a 0.`);
         return;
       }
-      if (minW <= 0 || maxW < minW) {
+      if (l.sexPreference === 'HEMBRA' && (minW <= 0 || maxW < minW)) {
         setFormError(`Línea ${i + 1}: verifica el rango de peso mínimo y máximo.`);
         return;
       }
       builtLines.push({
         id: l.id,
         requested_quantity: birds,
-        cages: computeCages(birds, density),
-        density_birds_per_cage: density,
+        cages: cages,
+        density_birds_per_cage: densityNum,
         sex_preference: l.sexPreference,
         min_weight_kg: minW,
         max_weight_kg: maxW,
@@ -1104,28 +1127,37 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
                     Línea {idx + 1}
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Ingresa pollos o jabas y la densidad. El último campo de cantidad editado determina el cálculo; las jabas se redondean hacia arriba.
+                    Ingresa el nro. de jabas y la densidad (mínimo 8 para machos, 10 para hembras). El nro. de pollos se calcula automáticamente.
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                  {/* 1. Nro. de pollos (Calculado) */}
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Nro. de pollos
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        Nro. de pollos
+                      </label>
+                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
+                        (Calculado)
+                      </span>
+                    </div>
                     <Input
                       type="number"
-                      min={1}
                       value={line.birdsStr}
-                      onChange={(e) => updateLine(idx, 'birdsStr', e.target.value)}
-                      placeholder="300"
-                      className="h-9 text-xs bg-white dark:bg-slate-900"
+                      readOnly
+                      aria-readonly="true"
+                      tabIndex={-1}
+                      placeholder="0"
+                      title="Calculado automáticamente: jabas × densidad"
+                      className="h-9 text-xs bg-slate-100 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 font-bold cursor-not-allowed border-dashed"
                     />
                   </div>
 
+                  {/* 2. Nro. de jabas (Modificable) */}
                   <div>
                     <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Nro. de jabas
+                      Nro. de jabas *
                     </label>
                     <Input
                       type="number"
@@ -1133,22 +1165,30 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
                       value={line.cagesStr}
                       onChange={(e) => updateLine(idx, 'cagesStr', e.target.value)}
                       placeholder="38"
-                      className="h-9 text-xs bg-white dark:bg-slate-900"
+                      className="h-9 text-xs bg-white dark:bg-slate-900 font-semibold"
+                      required
                     />
                   </div>
 
+                  {/* 3. Densidad (aves/jaba) (Modificable) */}
                   <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Densidad (pollos/jaba)
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                        Densidad *
+                      </label>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Mín: {line.sexPreference === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO}
+                      </span>
+                    </div>
                     <Input
                       type="number"
-                      min={MIN_DENSITY}
+                      min={line.sexPreference === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO}
                       max={MAX_DENSITY}
                       value={line.densityStr}
                       onChange={(e) => updateLine(idx, 'densityStr', e.target.value)}
-                      placeholder="8"
-                      className="h-9 text-xs bg-white dark:bg-slate-900"
+                      placeholder={line.sexPreference === 'HEMBRA' ? '10' : '8'}
+                      className="h-9 text-xs bg-white dark:bg-slate-900 font-semibold"
+                      required
                     />
                   </div>
 

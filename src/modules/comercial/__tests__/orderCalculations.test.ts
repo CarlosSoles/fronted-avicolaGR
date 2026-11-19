@@ -15,34 +15,45 @@ import {
 } from '../utils/orderCalculations';
 import {
   MIN_DENSITY,
+  MIN_DENSITY_MACHO,
+  MIN_DENSITY_HEMBRA,
   MAX_DENSITY,
   DEFAULT_ZONE_DENSITIES,
   resolveZoneDensity,
   clampDensity,
   computeCages,
+  getMinDensityForSex,
 } from '@/types/comercial';
 import { sanitizePeruCoordinates } from '@/modules/gerencia/components/gps/gpsRoutesData';
 
 describe('orderCalculations: Creación e inicialización de líneas', () => {
-  it('debe inicializar una línea para MACHO sin pesos preferentes por defecto', () => {
+  it('debe inicializar una línea para MACHO con densidad mínima 8 y cálculo automático de pollos', () => {
     const line = createOrderLine('MACHO', 8);
     expect(line.sexPreference).toBe('MACHO');
-    expect(line.birdsStr).toBe('300');
     expect(line.densityStr).toBe('8');
-    expect(line.cagesStr).toBe('38'); // ceil(300 / 8) = 38
+    expect(line.cagesStr).toBe('38');
+    expect(line.birdsStr).toBe('304'); // 38 jabas * 8 aves/jaba = 304
     expect(line.minWeightStr).toBe('');
     expect(line.maxWeightStr).toBe('');
-    expect(line.lastEdited).toBe('birds');
+    expect(line.lastEdited).toBe('cages');
   });
 
-  it('debe inicializar una línea para HEMBRA con rango de pesos estándar (2.15 - 2.35 kg)', () => {
+  it('debe inicializar una línea para HEMBRA con densidad mínima 10 y cálculo automático de pollos', () => {
     const line = createOrderLine('HEMBRA', 10);
     expect(line.sexPreference).toBe('HEMBRA');
-    expect(line.birdsStr).toBe('300');
     expect(line.densityStr).toBe('10');
-    expect(line.cagesStr).toBe('30'); // ceil(300 / 10) = 30
+    expect(line.cagesStr).toBe('30');
+    expect(line.birdsStr).toBe('300'); // 30 jabas * 10 aves/jaba = 300
     expect(line.minWeightStr).toBe('2.15');
     expect(line.maxWeightStr).toBe('2.35');
+    expect(line.lastEdited).toBe('cages');
+  });
+
+  it('debe respetar densidades mínimas: 8 para machos y 10 para hembras', () => {
+    expect(getMinDensityForSex('MACHO')).toBe(8);
+    expect(getMinDensityForSex('HEMBRA')).toBe(10);
+    expect(MIN_DENSITY_MACHO).toBe(8);
+    expect(MIN_DENSITY_HEMBRA).toBe(10);
   });
 });
 
@@ -56,7 +67,7 @@ describe('orderCalculations: Fórmulas de conversión Aves <-> Jabas', () => {
     expect(calculateCagesFromBirds(320, 8)).toBe(40);
   });
 
-  it('debe calcular las aves totales a partir del número de jaulas y densidad', () => {
+  it('debe calcular las aves totales a partir del número de jaulas y densidad (cages * density)', () => {
     // 38 jaulas a 8 aves/jaula = 304 aves
     expect(calculateBirdsFromCages(38, 8)).toBe(304);
     // 40 jaulas a 10 aves/jaula = 400 aves
@@ -78,51 +89,49 @@ describe('orderCalculations: Fórmulas de conversión Aves <-> Jabas', () => {
   });
 });
 
-describe('orderCalculations: Actualización bidireccional de línea', () => {
+describe('orderCalculations: Cálculo a partir de Jabas y Densidad', () => {
   const baseLine: OrderLineDraft = {
     id: 'test-1',
-    birdsStr: '300',
+    birdsStr: '304',
     cagesStr: '38',
     densityStr: '8',
     sexPreference: 'MACHO',
     minWeightStr: '',
     maxWeightStr: '',
     notes: '',
-    lastEdited: 'birds',
+    lastEdited: 'cages',
   };
 
-  it('al modificar el Nro. de pollos, debe recalcular las jabas automáticamente', () => {
-    const updated = updateOrderLineState(baseLine, 'birdsStr', '500', DEFAULT_ZONE_DENSITIES, 'METROPOLITANA');
-    expect(updated.birdsStr).toBe('500');
-    expect(updated.cagesStr).toBe('63'); // ceil(500 / 8) = 63
-    expect(updated.lastEdited).toBe('birds');
-  });
-
-  it('al modificar el Nro. de jabas, debe recalcular los pollos automáticamente', () => {
+  it('al modificar el Nro. de jabas, debe calcular los pollos automáticamente (jabas * densidad)', () => {
     const updated = updateOrderLineState(baseLine, 'cagesStr', '50', DEFAULT_ZONE_DENSITIES, 'METROPOLITANA');
     expect(updated.cagesStr).toBe('50');
     expect(updated.birdsStr).toBe('400'); // 50 * 8 = 400
     expect(updated.lastEdited).toBe('cages');
   });
 
-  it('al cambiar la densidad cuando el último campo editado fue "pollos", debe recalcular jabas', () => {
-    const lineBirdsEdited: OrderLineDraft = { ...baseLine, lastEdited: 'birds', birdsStr: '400', densityStr: '8' };
-    const updated = updateOrderLineState(lineBirdsEdited, 'densityStr', '10', DEFAULT_ZONE_DENSITIES, 'METROPOLITANA');
-    expect(updated.densityStr).toBe('10');
-    expect(updated.cagesStr).toBe('40'); // ceil(400 / 10) = 40
+  it('al modificar la densidad, debe calcular los pollos automáticamente (jabas * densidad)', () => {
+    const updated = updateOrderLineState(baseLine, 'densityStr', '9', DEFAULT_ZONE_DENSITIES, 'METROPOLITANA');
+    expect(updated.densityStr).toBe('9');
+    expect(updated.birdsStr).toBe('342'); // 38 * 9 = 342
   });
 
-  it('al cambiar la densidad cuando el último campo editado fue "jabas", debe recalcular pollos', () => {
-    const lineCagesEdited: OrderLineDraft = { ...baseLine, lastEdited: 'cages', cagesStr: '40', densityStr: '8' };
-    const updated = updateOrderLineState(lineCagesEdited, 'densityStr', '10', DEFAULT_ZONE_DENSITIES, 'METROPOLITANA');
-    expect(updated.densityStr).toBe('10');
-    expect(updated.birdsStr).toBe('400'); // 40 * 10 = 400
+  it('al cambiar el sexo a HEMBRA debe ajustar la densidad al mínimo de 10 si estaba en 8 y recalcular pollos', () => {
+    const updated = updateOrderLineState(baseLine, 'sexPreference', 'HEMBRA', DEFAULT_ZONE_DENSITIES, 'METROPOLITANA');
+    expect(updated.sexPreference).toBe('HEMBRA');
+    // En METROPOLITANA la densidad sugerida para hembra es 11 (>= 10)
+    expect(parseInt(updated.densityStr, 10)).toBeGreaterThanOrEqual(10);
+    const densityVal = parseInt(updated.densityStr, 10);
+    expect(updated.birdsStr).toBe(String(38 * densityVal));
+    expect(updated.minWeightStr).toBe('2.15');
+    expect(updated.maxWeightStr).toBe('2.35');
   });
 
   it('al cambiar el sexo a MACHO debe limpiar los pesos preferentes', () => {
     const hembraLine: OrderLineDraft = {
       ...baseLine,
       sexPreference: 'HEMBRA',
+      densityStr: '10',
+      birdsStr: '380',
       minWeightStr: '2.80',
       maxWeightStr: '3.10',
     };
@@ -130,13 +139,6 @@ describe('orderCalculations: Actualización bidireccional de línea', () => {
     expect(updated.sexPreference).toBe('MACHO');
     expect(updated.minWeightStr).toBe('');
     expect(updated.maxWeightStr).toBe('');
-  });
-
-  it('al cambiar el sexo a HEMBRA debe asignar rango sugerido si estaba vacío', () => {
-    const updated = updateOrderLineState(baseLine, 'sexPreference', 'HEMBRA', DEFAULT_ZONE_DENSITIES, 'METROPOLITANA');
-    expect(updated.sexPreference).toBe('HEMBRA');
-    expect(updated.minWeightStr).toBe('2.15');
-    expect(updated.maxWeightStr).toBe('2.35');
   });
 });
 

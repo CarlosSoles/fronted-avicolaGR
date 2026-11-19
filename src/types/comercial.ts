@@ -8,8 +8,22 @@
 // ==============================================================================
 
 export const MIN_DENSITY = 7;
+export const MIN_DENSITY_MACHO = 8;
+export const MIN_DENSITY_HEMBRA = 10;
 export const MAX_DENSITY = 12;
 export const DEFAULT_DENSITY = 8;
+
+/** Retorna la densidad mínima permitida según el sexo del ave (8 para Machos, 10 para Hembras). */
+export function getMinDensityForSex(sex?: string | null): number {
+  return sex === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO;
+}
+
+/** Normaliza una densidad al rango operativo permitido según sexo. */
+export function clampDensityForSex(density?: number | null, sex?: string | null): number {
+  const minD = getMinDensityForSex(sex);
+  const value = Number.isFinite(Number(density)) ? Number(density) : minD;
+  return Math.min(MAX_DENSITY, Math.max(minD, Math.round(value)));
+}
 
 /** Normaliza una densidad al rango operativo permitido (7-12). */
 export function clampDensity(density?: number | null): number {
