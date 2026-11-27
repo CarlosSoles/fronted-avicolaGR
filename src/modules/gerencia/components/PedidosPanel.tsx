@@ -1,5 +1,20 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Search, Sparkles } from 'lucide-react';
+import {
+  Calendar,
+  Search,
+  Sparkles,
+  Warehouse,
+  Building2,
+  Eye,
+  Check,
+  CheckCircle2,
+  Layers,
+  Filter,
+  X,
+  AlertTriangle,
+  Scale,
+  Clock,
+} from 'lucide-react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
@@ -24,7 +39,7 @@ import {
   SexPreference,
   ZoneCageDensity,
 } from '@/types/comercial';
-import { TablaGeneralSaldoItem } from '@/types/pecuaria';
+import { TablaGeneralSaldoItem, getBarnSexBreakdown } from '@/types/pecuaria';
 
 interface EditableLineDraft {
   id: string;
@@ -36,6 +51,9 @@ interface EditableLineDraft {
   maxWeightStr: string;
   notes: string;
   lastEdited: 'birds' | 'cages';
+  farmCode: string;
+  barnCode: string;
+  reservedStr: string;
 }
 
 interface PedidosPanelProps {
@@ -67,20 +85,38 @@ const formatCreatedAt = (iso?: string | null): string => {
   return `${dd}/${mm}/${yyyy}, ${hh}:${min}`;
 };
 
-const toEditableLine = (line?: Partial<OrderLine>, idx = 0): EditableLineDraft => {
+const toEditableLine = (
+  line?: Partial<OrderLine>,
+  idx = 0,
+  defaultFarm = '',
+  defaultBarn = ''
+): EditableLineDraft => {
   const density = clampDensity(line?.density_birds_per_cage ?? DEFAULT_DENSITY);
   const birds = line?.requested_quantity ? Number(line.requested_quantity) : 0;
   const cages = line?.cages ?? (birds > 0 ? computeCages(birds, density) : 0);
+  const sex = (line?.sex_preference as SexPreference) || 'MACHO';
+  const farmCode = line?.assigned_farm_code || defaultFarm || '';
+  const barnCode = line?.assigned_barn_code || defaultBarn || '';
+  const reserved =
+    line?.reserved_quantity !== undefined && line?.reserved_quantity !== null
+      ? String(line.reserved_quantity)
+      : birds > 0
+      ? String(birds)
+      : '';
+
   return {
     id: line?.id || `line-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
     birdsStr: birds > 0 ? String(birds) : '',
     cagesStr: cages > 0 ? String(cages) : '',
     densityStr: String(density),
-    sexPreference: (line?.sex_preference as SexPreference) || 'MACHO',
-    minWeightStr: line?.min_weight_kg ? String(line.min_weight_kg) : '2.8',
-    maxWeightStr: line?.max_weight_kg ? String(line.max_weight_kg) : '3.2',
+    sexPreference: sex,
+    minWeightStr: line?.min_weight_kg ? String(line.min_weight_kg) : sex === 'HEMBRA' ? '2.15' : '',
+    maxWeightStr: line?.max_weight_kg ? String(line.max_weight_kg) : sex === 'HEMBRA' ? '2.35' : '',
     notes: line?.notes || '',
-    lastEdited: 'birds',
+    lastEdited: 'cages',
+    farmCode,
+    barnCode,
+    reservedStr: reserved,
   };
 };
 
@@ -125,6 +161,15 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
   const [savingOrder, setSavingOrder] = useState(false);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
 
+  // Modal de consulta de saldos y selección de granja/galpón en vivo
+  const [saldosModalOpen, setSaldosModalOpen] = useState(false);
+  const [saldosTargetLineIdx, setSaldosTargetLineIdx] = useState<number | null>(null);
+  const [saldoSearch, setSaldoSearch] = useState('');
+  const [saldoZoneFilter, setSaldoZoneFilter] = useState('ALL');
+  const [saldoFarmFilter, setSaldoFarmFilter] = useState('ALL');
+  const [saldoSexFilter, setSaldoSexFilter] = useState('ALL');
+  const [saldoOnlyAvailable, setSaldoOnlyAvailable] = useState(true);
+
   useEffect(() => {
     let active = true;
     apiClient<ZoneCageDensity[]>('/admin/zone-densities')
@@ -162,6 +207,137 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
         .sort((a, b) => (a.barn_code || '').localeCompare(b.barn_code || '')),
     [operationalItems, formFarmCode]
   );
+
+  const totalFormBirds = useMemo(() => {
+    return formLines.reduce((acc, l) => {
+      const cages = parseInt(l.cagesStr, 10) || 0;
+      const density = parseInt(l.densityStr, 10) || getMinDensityForSex(l.sexPreference);
+      return acc + (parseInt(l.birdsStr, 10) || cages * density);
+    }, 0);
+  }, [formLines]);
+
+  const totalFormReserved = useMemo(() => {
+    return formLines.reduce((acc, l) => {
+      const birds = parseInt(l.birdsStr, 10) || 0;
+      const res = parseInt(l.reservedStr, 10);
+      return acc + (Number.isFinite(res) && res >= 0 ? res : birds);
+    }, 0);
+  }, [formLines]);
+
+  const currentlySelectedBarn = useMemo(() => {
+    if (!formFarmCode || !formBarnCode) return null;
+    return (
+      operationalItems.find(
+        (p) => p.farm_code === formFarmCode && p.barn_code === formBarnCode
+      ) || null
+    );
+  }, [operationalItems, formFarmCode, formBarnCode]);
+
+  const saldoZones = useMemo(() => {
+    const set = new Set<string>();
+    operationalItems.forEach((p) => {
+      if (p.farm_zone) set.add(p.farm_zone);
+    });
+    return Array.from(set).sort();
+  }, [operationalItems]);
+
+  const filteredSaldos = useMemo(() => {
+    const q = saldoSearch.trim().toLowerCase();
+    const activeFarm =
+      saldosTargetLineIdx !== null && formLines[saldosTargetLineIdx]
+        ? formLines[saldosTargetLineIdx].farmCode
+        : formFarmCode;
+    const activeBarn =
+      saldosTargetLineIdx !== null && formLines[saldosTargetLineIdx]
+        ? formLines[saldosTargetLineIdx].barnCode
+        : formBarnCode;
+
+    return operationalItems
+      .filter((p) => {
+        if (saldoOnlyAvailable && (p.barn_balance_available || 0) <= 0) return false;
+        if (saldoZoneFilter !== 'ALL' && p.farm_zone !== saldoZoneFilter) return false;
+        if (saldoFarmFilter !== 'ALL' && p.farm_code !== saldoFarmFilter) return false;
+        if (saldoSexFilter !== 'ALL' && p.sex !== saldoSexFilter) return false;
+        if (q) {
+          const matchCode = (p.farm_code || '').toLowerCase().includes(q);
+          const matchName = (p.farm_name || '').toLowerCase().includes(q);
+          const matchBarn = (p.barn_code || '').toLowerCase().includes(q);
+          const matchZone = (p.farm_zone || '').toLowerCase().includes(q);
+          if (!matchCode && !matchName && !matchBarn && !matchZone) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const isCurrentA = a.farm_code === activeFarm && a.barn_code === activeBarn;
+        const isCurrentB = b.farm_code === activeFarm && b.barn_code === activeBarn;
+        if (isCurrentA) return -1;
+        if (isCurrentB) return 1;
+        return (b.barn_balance_available || 0) - (a.barn_balance_available || 0);
+      });
+  }, [
+    operationalItems,
+    saldoOnlyAvailable,
+    saldoZoneFilter,
+    saldoFarmFilter,
+    saldoSexFilter,
+    saldoSearch,
+    saldosTargetLineIdx,
+    formLines,
+    formFarmCode,
+    formBarnCode,
+  ]);
+
+  const handleOpenSaldosForLine = (lineIdx: number) => {
+    setSaldosTargetLineIdx(lineIdx);
+    const targetLine = formLines[lineIdx];
+    if (targetLine) {
+      if (targetLine.sexPreference === 'MACHO') {
+        setSaldoSexFilter('MACHO');
+      } else if (targetLine.sexPreference === 'HEMBRA') {
+        setSaldoSexFilter('HEMBRA');
+      } else {
+        setSaldoSexFilter('ALL');
+      }
+    }
+    setSaldosModalOpen(true);
+  };
+
+  const handleSelectBarnFromSaldos = (item: TablaGeneralSaldoItem) => {
+    if (saldosTargetLineIdx !== null && formLines[saldosTargetLineIdx]) {
+      const idx = saldosTargetLineIdx;
+      setFormLines((prev) =>
+        prev.map((line, i) => {
+          if (i !== idx) return line;
+          return {
+            ...line,
+            farmCode: item.farm_code,
+            barnCode: item.barn_code,
+          };
+        })
+      );
+      if (idx === 0 || !formFarmCode) {
+        setFormFarmCode(item.farm_code);
+        setFormBarnCode(item.barn_code);
+      }
+      onShowToast(
+        `✅ Galpón asignado a Línea ${idx + 1}: Granja [${item.farm_code} - ${item.farm_name}] Galpón [${item.barn_code}] (${(item.barn_balance_available || 0).toLocaleString()} aves disp.).`
+      );
+    } else {
+      setFormFarmCode(item.farm_code);
+      setFormBarnCode(item.barn_code);
+      setFormLines((prev) =>
+        prev.map((l) => ({
+          ...l,
+          farmCode: l.farmCode || item.farm_code,
+          barnCode: l.barnCode || item.barn_code,
+        }))
+      );
+      onShowToast(
+        `✅ Galpón seleccionado: Granja [${item.farm_code} - ${item.farm_name}] Galpón [${item.barn_code}] (${(item.barn_balance_available || 0).toLocaleString()} aves disponibles).`
+      );
+    }
+    setSaldosModalOpen(false);
+  };
 
   // El gestor comercial solo ve pedidos enviados por vendedores (excluye borradores)
   const submittedOrders = useMemo(
@@ -267,28 +443,59 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
         p.barn_code === (order.assigned_barn_code || order.suggested_barn_code)
     );
     const fallbackBarn = operationalItems.find((p) => p.farm_code === initialFarm);
-    setFormFarmCode(initialFarm);
-    setFormBarnCode(
+    const defBarn =
       order.assigned_barn_code ||
-        order.suggested_barn_code ||
-        matchingBarn?.barn_code ||
-        fallbackBarn?.barn_code ||
-        ''
-    );
+      order.suggested_barn_code ||
+      matchingBarn?.barn_code ||
+      fallbackBarn?.barn_code ||
+      '';
+
+    setFormFarmCode(initialFarm);
+    setFormBarnCode(defBarn);
     setFormNotes(order.notes || '');
-    setFormLines(getOrderLines(order).map((l, i) => toEditableLine(l, i)));
+
+    const rawLines = getOrderLines(order);
+    setFormLines(
+      rawLines.map((l, i) =>
+        toEditableLine(
+          l,
+          i,
+          l.assigned_farm_code || initialFarm,
+          l.assigned_barn_code || defBarn
+        )
+      )
+    );
     setFormError(initialError);
   };
 
   const handleFarmSelectionChange = (nextFarm: string) => {
     setFormFarmCode(nextFarm);
     const firstBarn = operationalItems.find((p) => p.farm_code === nextFarm);
-    setFormBarnCode(firstBarn?.barn_code || '');
+    const bCode = firstBarn?.barn_code || '';
+    setFormBarnCode(bCode);
+    // Asignar también a las líneas existentes si no tenían galpón
+    setFormLines((prev) =>
+      prev.map((l) => ({
+        ...l,
+        farmCode: l.farmCode || nextFarm,
+        barnCode: l.barnCode || bCode,
+      }))
+    );
   };
 
   const updateLine = (
     idx: number,
-    field: 'birdsStr' | 'cagesStr' | 'densityStr' | 'sexPreference' | 'minWeightStr' | 'maxWeightStr' | 'notes',
+    field:
+      | 'birdsStr'
+      | 'cagesStr'
+      | 'densityStr'
+      | 'sexPreference'
+      | 'minWeightStr'
+      | 'maxWeightStr'
+      | 'notes'
+      | 'farmCode'
+      | 'barnCode'
+      | 'reservedStr',
     value: string
   ) => {
     setFormLines((prev) =>
@@ -296,7 +503,15 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
         if (i !== idx) return line;
         const next: EditableLineDraft = { ...line, [field]: value } as EditableLineDraft;
 
-        if (field === 'sexPreference') {
+        if (field === 'farmCode') {
+          next.farmCode = value;
+          const firstBarn = operationalItems.find((p) => p.farm_code === value);
+          next.barnCode = firstBarn?.barn_code || '';
+        } else if (field === 'barnCode') {
+          next.barnCode = value;
+        } else if (field === 'reservedStr') {
+          next.reservedStr = value;
+        } else if (field === 'sexPreference') {
           const newSex = value as SexPreference;
           next.sexPreference = newSex;
           const minD = getMinDensityForSex(newSex);
@@ -306,24 +521,31 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
             next.densityStr = String(minD);
           }
           const cages = parseInt(next.cagesStr, 10) || 0;
-          next.birdsStr = cages > 0 ? String(cages * d) : '0';
+          const newBirds = cages > 0 ? cages * d : 0;
+          next.birdsStr = String(newBirds);
+          next.reservedStr = String(newBirds);
         } else if (field === 'cagesStr') {
           next.lastEdited = 'cages';
           next.cagesStr = value;
           const cages = parseInt(value, 10) || 0;
           const minD = getMinDensityForSex(next.sexPreference);
           const density = parseInt(next.densityStr, 10) || minD;
-          next.birdsStr = cages > 0 ? String(cages * density) : '0';
+          const newBirds = cages > 0 ? cages * density : 0;
+          next.birdsStr = String(newBirds);
+          next.reservedStr = String(newBirds);
         } else if (field === 'densityStr') {
           next.densityStr = value;
           const density = parseInt(value, 10) || 0;
           const cages = parseInt(next.cagesStr, 10) || 0;
-          next.birdsStr = cages > 0 && density > 0 ? String(cages * density) : '0';
+          const newBirds = cages > 0 && density > 0 ? cages * density : 0;
+          next.birdsStr = String(newBirds);
+          next.reservedStr = String(newBirds);
         } else if (field === 'birdsStr') {
           next.lastEdited = 'birds';
           const birds = parseInt(value, 10) || 0;
           const density = parseInt(next.densityStr, 10) || getMinDensityForSex(next.sexPreference);
           next.cagesStr = birds > 0 ? String(Math.ceil(birds / density)) : '';
+          next.reservedStr = String(birds);
         }
         return next;
       })
@@ -332,16 +554,25 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
 
   const addLine = () => {
     const defaultDensity = resolveZoneDensity(zoneDensities, formZoneCode, 'MACHO');
+    const firstLine = formLines[0];
+    const defFarm = firstLine?.farmCode || formFarmCode || farmChoices[0]?.code || '';
+    const firstBarnOfFarm = operationalItems.find((p) => p.farm_code === defFarm);
+    const defBarn = firstLine?.barnCode || formBarnCode || firstBarnOfFarm?.barn_code || '';
+
     setFormLines((prev) => [
       ...prev,
       toEditableLine(
         {
           density_birds_per_cage: defaultDensity,
           sex_preference: 'MACHO',
-          min_weight_kg: 2.8,
-          max_weight_kg: 3.2,
+          min_weight_kg: 2.2,
+          max_weight_kg: 2.5,
+          assigned_farm_code: defFarm,
+          assigned_barn_code: defBarn,
         },
-        prev.length
+        prev.length,
+        defFarm,
+        defBarn
       ),
     ]);
   };
@@ -356,9 +587,15 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
         const birds = parseInt(l.birdsStr, 10) || 0;
         const density = clampDensity(parseInt(l.densityStr, 10) || DEFAULT_DENSITY);
         const cages = birds > 0 ? computeCages(birds, density) : parseInt(l.cagesStr, 10) || 0;
-        return { birds: acc.birds + birds, cages: acc.cages + cages };
+        const reserved = parseInt(l.reservedStr, 10);
+        const safeReserved = Number.isFinite(reserved) && reserved >= 0 ? reserved : birds;
+        return {
+          birds: acc.birds + birds,
+          cages: acc.cages + cages,
+          reserved: acc.reserved + safeReserved,
+        };
       },
-      { birds: 0, cages: 0 }
+      { birds: 0, cages: 0, reserved: 0 }
     );
   }, [formLines]);
 
@@ -368,11 +605,6 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
 
     if (!formTargetDate) {
       setFormError('Indica la fecha solicitada de atención.');
-      return;
-    }
-
-    if ((andProgram || editingOrder.status === 'REGISTRADO' || editingOrder.status === 'CON_OBSERVACION') && (!formFarmCode || !formBarnCode)) {
-      setFormError('Selecciona la granja y el galpón para completar el pedido.');
       return;
     }
 
@@ -403,6 +635,17 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
         setFormError(`Línea ${i + 1}: verifica el rango de peso mínimo y máximo.`);
         return;
       }
+
+      const lineFarm = l.farmCode || formFarmCode;
+      const lineBarn = l.barnCode || formBarnCode;
+      if ((andProgram || editingOrder.status === 'REGISTRADO') && (!lineFarm || !lineBarn)) {
+        setFormError(`Línea ${i + 1}: debes asignar la granja y el galpón de origen.`);
+        return;
+      }
+
+      const resVal = parseInt(l.reservedStr, 10);
+      const safeReserved = Number.isFinite(resVal) && resVal >= 0 ? resVal : birds;
+
       builtLines.push({
         id: l.id,
         requested_quantity: birds,
@@ -412,15 +655,23 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
         min_weight_kg: minW,
         max_weight_kg: maxW,
         notes: l.notes.trim() || undefined,
+        assigned_farm_code: lineFarm || undefined,
+        assigned_barn_code: lineBarn || undefined,
+        reserved_quantity: safeReserved,
       });
     }
+
+    const primaryFarm = builtLines[0]?.assigned_farm_code || formFarmCode;
+    const primaryBarn = builtLines[0]?.assigned_barn_code || formBarnCode;
+    const totalReserved = builtLines.reduce((acc, l) => acc + (l.reserved_quantity || 0), 0);
 
     setSavingOrder(true);
     try {
       const updatePayload: OrderUpdatePayload = {
         target_delivery_date: formTargetDate,
-        farm_code: formFarmCode || undefined,
-        barn_code: formBarnCode || undefined,
+        farm_code: primaryFarm || undefined,
+        barn_code: primaryBarn || undefined,
+        allocated_quantity: totalReserved || modalTotals.birds,
         notes: formNotes.trim() || undefined,
         order_lines: builtLines,
       };
@@ -431,22 +682,34 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
 
       if (andProgram) {
         const primaryDensity = builtLines[0]?.density_birds_per_cage || DEFAULT_DENSITY;
+        const distinctBarns = Array.from(
+          new Set(
+            builtLines
+              .filter((l) => l.assigned_farm_code && l.assigned_barn_code)
+              .map((l) => `${l.assigned_farm_code} - ${l.assigned_barn_code}`)
+          )
+        );
+        const barnsLabel =
+          distinctBarns.length > 1
+            ? `${distinctBarns.length} galpones (${distinctBarns.join(', ')})`
+            : distinctBarns[0] || `${primaryFarm} - ${primaryBarn}`;
+
         await apiClient<SalesOrder>(`/comercial/orders/${editingOrder.id}/dar-ok`, {
           method: 'POST',
           body: JSON.stringify({
-            farm_code: formFarmCode,
-            barn_code: formBarnCode,
-            allocated_quantity: modalTotals.birds,
+            farm_code: primaryFarm,
+            barn_code: primaryBarn,
+            allocated_quantity: totalReserved || modalTotals.birds,
             density_birds_per_cage: primaryDensity,
-            observation: `Pedido completado y programado en ${formFarmCode} - ${formBarnCode} (${modalTotals.birds.toLocaleString()} aves).`,
+            observation: `Pedido completado y programado con ${builtLines.length} línea(s) en ${barnsLabel}. Reserva para Pecuaria: ${totalReserved.toLocaleString()} aves.`,
           }),
         });
         onShowToast(
-          `Pedido ${editingOrder.order_number} completado y programado (${formFarmCode} · ${formBarnCode}). Ya está en Programación de saca y Control de Flota.`
+          `Pedido ${editingOrder.order_number} completado y programado en ${barnsLabel}. Se notificaron ${totalReserved.toLocaleString()} aves en reserva a Pecuaria.`
         );
       } else {
         onShowToast(
-          `Datos del pedido ${editingOrder.order_number} guardados (${formFarmCode} · ${formBarnCode}).`
+          `Datos del pedido ${editingOrder.order_number} guardados con éxito (${totalReserved.toLocaleString()} aves en reserva para Pecuaria).`
         );
       }
 
@@ -817,6 +1080,16 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
                                 &middot; {Number(line.min_weight_kg).toFixed(1)}–
                                 {Number(line.max_weight_kg).toFixed(1)} kg &middot;{' '}
                                 {line.density_birds_per_cage}/jaba &middot; {cages} jabas
+                                {line.assigned_farm_code && line.assigned_barn_code && (
+                                  <span className="inline-flex items-center ml-1 px-1.5 py-0.5 rounded text-[10px] bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border border-emerald-200/80 font-bold">
+                                    🏢 {line.assigned_farm_code} - {line.assigned_barn_code}
+                                  </span>
+                                )}
+                                {typeof line.reserved_quantity === 'number' && line.reserved_quantity > 0 && (
+                                  <span className="inline-flex items-center ml-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200/80 font-bold">
+                                    Reserva: {line.reserved_quantity.toLocaleString()}
+                                  </span>
+                                )}
                                 {line.notes && (
                                   <span className="inline-flex items-center ml-1 px-1.5 py-0.5 rounded text-[10px] bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-900/40 font-medium">
                                     📝 {line.notes}
@@ -998,272 +1271,464 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
         onClose={() => !savingOrder && setEditingOrder(null)}
         title={isEditingPreprogramado ? 'Completar pedido' : 'Editar pedido'}
         description="COMERCIAL · PEDIDOS — Asigna granja, galpón y revisa las líneas antes de programar."
-        maxWidth="2xl"
+        maxWidth="3xl"
       >
         <form
           onSubmit={(e) => {
             e.preventDefault();
             submitModal(false);
           }}
-          className="space-y-5"
+          className="space-y-4"
         >
-          <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-3">
-            <span>
-              <strong>Fecha de creación:</strong>{' '}
-              {formatCreatedAt(editingOrder?.created_at)}
-            </span>
-            {editingOrder && (
-              <span className="font-mono text-slate-400">({editingOrder.order_number})</span>
-            )}
-            <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold">
-              Zona {formZoneCode}
-            </span>
-          </div>
-
           {formError && (
             <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
               {formError}
             </div>
           )}
 
-          {/* Cabecera del pedido + Granja / Galpón */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Vendedor
-              </label>
-              <Input
-                value={formSellerName}
-                readOnly
-                className="h-10 text-xs bg-slate-50 dark:bg-slate-800/60"
-              />
-            </div>
+          {/* Fila de Contexto y Cabecera del Pedido (Elegante y Compacta) */}
+          <div className="p-3.5 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 flex-1">
+              <div>
+                <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  Pedido / Cliente
+                </span>
+                <div className="font-extrabold text-slate-900 dark:text-slate-100 truncate block mt-0.5" title={formClientName}>
+                  <span>{formClientName}</span>
+                </div>
+                <div className="text-[10.5px] font-mono text-slate-500">
+                  {editingOrder?.order_number} &bull; Zona {formZoneCode}
+                </div>
+              </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Cliente
-              </label>
-              <Input
-                value={formClientName}
-                readOnly
-                className="h-10 text-xs bg-slate-50 dark:bg-slate-800/60"
-              />
-            </div>
+              <div>
+                <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                  Vendedor
+                </span>
+                <span className="font-bold text-slate-800 dark:text-slate-200 block mt-0.5 truncate">
+                  {formSellerName}
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  Creado: {formatCreatedAt(editingOrder?.created_at)}
+                </span>
+              </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Fecha solicitada
-              </label>
-              <div className="relative">
-                <Calendar className="w-3.5 h-3.5 absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                  Fecha solicitada *
+                </label>
+                <div className="relative">
+                  <Calendar className="w-3.5 h-3.5 absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+                  <Input
+                    type="date"
+                    value={formTargetDate}
+                    onChange={(e) => setFormTargetDate(e.target.value)}
+                    className="h-8 text-xs font-semibold bg-white dark:bg-slate-900"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1">
+                  Observaciones generales
+                </label>
                 <Input
-                  type="date"
-                  value={formTargetDate}
-                  onChange={(e) => setFormTargetDate(e.target.value)}
-                  className="h-10 text-xs"
+                  value={formNotes}
+                  onChange={(e) => setFormNotes(e.target.value)}
+                  placeholder="Nota general del pedido..."
+                  className="h-8 text-xs bg-white dark:bg-slate-900"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Granja asignada
-              </label>
-              <select
-                value={formFarmCode}
-                onChange={(e) => handleFarmSelectionChange(e.target.value)}
-                className="w-full h-10 px-3 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-slate-100"
-              >
-                <option value="">Selecciona granja...</option>
-                {farmChoices.map((f) => (
-                  <option key={f.code} value={f.code}>
-                    {f.code} — {f.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Galpón asignado
-              </label>
-              <select
-                value={formBarnCode}
-                onChange={(e) => setFormBarnCode(e.target.value)}
-                disabled={!formFarmCode}
-                className="w-full h-10 px-3 text-xs bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-slate-100 disabled:opacity-60"
-              >
-                <option value="">Selecciona galpón...</option>
-                {barnChoicesForSelectedFarm.map((b) => (
-                  <option key={b.barn_id} value={b.barn_code}>
-                    {b.barn_code} ({(b.barn_balance_available || 0).toLocaleString()} aves disp.)
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                Observaciones
-              </label>
-              <Input
-                value={formNotes}
-                onChange={(e) => setFormNotes(e.target.value)}
-                placeholder="Observaciones generales del pedido..."
-                className="h-10 text-xs"
-              />
-            </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setSaldosTargetLineIdx(null);
+                setSaldosModalOpen(true);
+              }}
+              className="h-8 px-3.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl flex items-center gap-1.5 shadow-sm shadow-emerald-600/20 shrink-0 self-start md:self-center cursor-pointer whitespace-nowrap"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Ver tabla de saldos general</span>
+            </Button>
           </div>
 
-          {/* Líneas del pedido */}
-          <div className="space-y-3 max-h-[42vh] overflow-y-auto pr-1">
-            {formLines.map((line, idx) => (
-              <div
-                key={line.id}
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/30 p-4 space-y-3"
-              >
-                <div>
-                  <div className="text-xs font-black text-slate-900 dark:text-white">
-                    Línea {idx + 1}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Ingresa el nro. de jabas y la densidad (mínimo 8 para machos, 10 para hembras). El nro. de pollos se calcula automáticamente.
-                  </div>
-                </div>
+          {/* Líneas del pedido con galpón individual, cálculo jabas × densidad y reserva */}
+          <div className="space-y-4 max-h-[52vh] overflow-y-auto pr-1">
+            {formLines.map((line, idx) => {
+              const lineFarm = line.farmCode || formFarmCode;
+              const lineBarn = line.barnCode || formBarnCode;
+              const lineBarnItem = operationalItems.find(
+                (p) => p.farm_code === lineFarm && p.barn_code === lineBarn
+              );
+              const lineBarnChoices = operationalItems
+                .filter((p) => p.farm_code === lineFarm)
+                .sort((a, b) => (a.barn_code || '').localeCompare(b.barn_code || ''));
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-                  {/* 1. Nro. de pollos (Calculado) */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        Nro. de pollos
-                      </label>
-                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
-                        (Calculado)
+              const lineBirds =
+                parseInt(line.birdsStr, 10) ||
+                (parseInt(line.cagesStr, 10) || 0) *
+                  (parseInt(line.densityStr, 10) || getMinDensityForSex(line.sexPreference));
+              const resVal = parseInt(line.reservedStr, 10);
+              const safeReserved = Number.isFinite(resVal) && resVal >= 0 ? resVal : lineBirds;
+
+              const breakdown = lineBarnItem
+                ? getBarnSexBreakdown(lineBarnItem)
+                : { maleCount: 0, femaleCount: 0 };
+              let remainingMale = breakdown.maleCount;
+              let remainingFemale = breakdown.femaleCount;
+              let maleDeduction = 0;
+              let femaleDeduction = 0;
+
+              if (lineBarnItem?.sex === 'MIXTO') {
+                if (line.sexPreference === 'MACHO') {
+                  remainingMale = Math.max(0, breakdown.maleCount - lineBirds);
+                  maleDeduction = lineBirds;
+                } else if (line.sexPreference === 'HEMBRA') {
+                  remainingFemale = Math.max(0, breakdown.femaleCount - lineBirds);
+                  femaleDeduction = lineBirds;
+                } else {
+                  maleDeduction = Math.floor(lineBirds / 2);
+                  femaleDeduction = Math.ceil(lineBirds / 2);
+                  remainingMale = Math.max(0, breakdown.maleCount - maleDeduction);
+                  remainingFemale = Math.max(0, breakdown.femaleCount - femaleDeduction);
+                }
+              }
+
+              const sexMismatch =
+                lineBarnItem &&
+                lineBarnItem.sex !== 'MIXTO' &&
+                line.sexPreference !== 'MIXTO' &&
+                lineBarnItem.sex !== line.sexPreference;
+
+              return (
+                <div
+                  key={line.id}
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 space-y-3.5 shadow-xs"
+                >
+                  {/* Fila 1: Encabezado de la línea con Asignación de Granja / Galpón y Sexo */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="px-3 py-1 rounded-xl bg-violet-600 text-white text-xs font-black shadow-xs">
+                        Línea {idx + 1}
                       </span>
+
+                      {/* Selector de Sexo */}
+                      <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                        <span className="text-[10.5px] font-bold text-slate-500 uppercase">Sexo:</span>
+                        <select
+                          value={line.sexPreference}
+                          onChange={(e) => updateLine(idx, 'sexPreference', e.target.value)}
+                          className={`text-xs font-black rounded-lg px-1.5 py-0.5 border-0 bg-transparent focus:ring-0 cursor-pointer ${
+                            line.sexPreference === 'MACHO'
+                              ? 'text-blue-700 dark:text-blue-300'
+                              : line.sexPreference === 'HEMBRA'
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-purple-700 dark:text-purple-300'
+                          }`}
+                        >
+                          <option value="MACHO">MACHO</option>
+                          <option value="HEMBRA">HEMBRA</option>
+                          <option value="MIXTO">MIXTO</option>
+                        </select>
+                      </div>
+
+                      {/* Selector de Granja de la línea */}
+                      <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+                        <span className="text-[10.5px] font-bold text-slate-500 uppercase">Granja:</span>
+                        <select
+                          value={lineFarm}
+                          onChange={(e) => updateLine(idx, 'farmCode', e.target.value)}
+                          className="text-xs font-bold bg-transparent border-0 focus:ring-0 text-slate-800 dark:text-slate-100 cursor-pointer max-w-[150px]"
+                        >
+                          <option value="">Seleccionar granja...</option>
+                          {farmChoices.map((f) => (
+                            <option key={f.code} value={f.code}>
+                              {f.code} — {f.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Selector de Galpón de la línea */}
+                      <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+                        <span className="text-[10.5px] font-bold text-slate-500 uppercase">Galpón:</span>
+                        <select
+                          value={lineBarn}
+                          onChange={(e) => updateLine(idx, 'barnCode', e.target.value)}
+                          disabled={!lineFarm}
+                          className="text-xs font-mono font-bold bg-transparent border-0 focus:ring-0 text-slate-800 dark:text-slate-100 cursor-pointer disabled:opacity-50"
+                        >
+                          <option value="">Seleccionar galpón...</option>
+                          {lineBarnChoices.map((b) => (
+                            <option key={b.barn_id} value={b.barn_code}>
+                              {b.barn_code} ({(b.barn_balance_available || 0).toLocaleString()} disp.)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                     </div>
-                    <Input
-                      type="number"
-                      value={line.birdsStr}
-                      readOnly
-                      aria-readonly="true"
-                      tabIndex={-1}
-                      placeholder="0"
-                      title="Calculado automáticamente: jabas × densidad"
-                      className="h-9 text-xs bg-slate-100 dark:bg-slate-800/80 text-slate-800 dark:text-slate-200 font-bold cursor-not-allowed border-dashed"
-                    />
+
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => handleOpenSaldosForLine(idx)}
+                        className="h-8 px-3 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl flex items-center gap-1.5 shadow-sm shadow-emerald-600/20 cursor-pointer"
+                        title="Abrir tabla de saldos y disponibilidad en vivo para asignar a esta línea"
+                      >
+                        <Building2 className="w-3.5 h-3.5" />
+                        <span>🏢 Asignar Galpón</span>
+                      </Button>
+
+                      {formLines.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeLine(idx)}
+                          className="text-xs font-bold text-rose-600 hover:text-rose-700 dark:text-rose-400 px-2 py-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                        >
+                          Quitar línea
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  {/* 2. Nro. de jabas (Modificable) */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Nro. de jabas *
-                    </label>
-                    <Input
-                      type="number"
-                      min={1}
-                      value={line.cagesStr}
-                      onChange={(e) => updateLine(idx, 'cagesStr', e.target.value)}
-                      placeholder="38"
-                      className="h-9 text-xs bg-white dark:bg-slate-900 font-semibold"
-                      required
-                    />
-                  </div>
-
-                  {/* 3. Densidad (aves/jaba) (Modificable) */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                        Densidad *
+                  {/* Fila 2: Cálculos y Cantidades (4 columnas amplias y cómodas) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                    {/* 1. Nro. de jabas */}
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                        Nro. de jabas *
                       </label>
-                      <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                        Mín: {line.sexPreference === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO}
-                      </span>
+                      <Input
+                        type="number"
+                        min={1}
+                        value={line.cagesStr}
+                        onChange={(e) => updateLine(idx, 'cagesStr', e.target.value)}
+                        placeholder="38"
+                        className="h-10 text-xs font-semibold bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                        required
+                      />
                     </div>
-                    <Input
-                      type="number"
-                      min={line.sexPreference === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO}
-                      max={MAX_DENSITY}
-                      value={line.densityStr}
-                      onChange={(e) => updateLine(idx, 'densityStr', e.target.value)}
-                      placeholder={line.sexPreference === 'HEMBRA' ? '10' : '8'}
-                      className="h-9 text-xs bg-white dark:bg-slate-900 font-semibold"
-                      required
-                    />
+
+                    {/* 2. Densidad (aves/jaba) */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          Densidad *
+                        </label>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
+                          Mín: {line.sexPreference === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO} aves/jaba
+                        </span>
+                      </div>
+                      <Input
+                        type="number"
+                        min={line.sexPreference === 'HEMBRA' ? MIN_DENSITY_HEMBRA : MIN_DENSITY_MACHO}
+                        max={MAX_DENSITY}
+                        value={line.densityStr}
+                        onChange={(e) => updateLine(idx, 'densityStr', e.target.value)}
+                        placeholder={line.sexPreference === 'HEMBRA' ? '10' : '8'}
+                        className="h-10 text-xs font-semibold bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700"
+                        required
+                      />
+                    </div>
+
+                    {/* 3. Nro. de pollos (Calculado Automáticamente) */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          Nro. de pollos
+                        </label>
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">
+                          (Calculado: jabas &times; dens.)
+                        </span>
+                      </div>
+                      <div className="h-10 px-3 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between font-mono font-extrabold text-slate-900 dark:text-white text-sm">
+                        <span>{lineBirds.toLocaleString()}</span>
+                        <span className="text-[11px] font-sans font-semibold text-slate-400">aves</span>
+                      </div>
+                    </div>
+
+                    {/* 4. Reserva (aves) para Pecuaria */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                          Reserva (aves) *
+                        </label>
+                        <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold">
+                          (Para Pecuaria)
+                        </span>
+                      </div>
+                      <Input
+                        type="number"
+                        min={0}
+                        value={line.reservedStr}
+                        onChange={(e) => updateLine(idx, 'reservedStr', e.target.value)}
+                        placeholder={line.birdsStr || '0'}
+                        title="Cantidad que entrará en reserva formal para que Pecuaria comience a preparar las aves de este galpón"
+                        className="h-10 text-xs bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100 font-extrabold focus:border-amber-500 focus:ring-amber-500"
+                        required
+                      />
+                    </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Sexo
-                    </label>
-                    <select
-                      value={line.sexPreference}
-                      onChange={(e) => updateLine(idx, 'sexPreference', e.target.value)}
-                      className="w-full h-9 px-2.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-semibold text-slate-800 dark:text-slate-100"
-                    >
-                      <option value="MACHO">MACHO</option>
-                      <option value="HEMBRA">HEMBRA</option>
-                      <option value="MIXTO">MIXTO</option>
-                    </select>
+                  {/* Fila 3: Rango de peso y Observaciones de la línea */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                        Peso mínimo (kg)
+                      </label>
+                      <Input
+                        type="number"
+                        step="0.05"
+                        min="0.5"
+                        value={line.minWeightStr}
+                        onChange={(e) => updateLine(idx, 'minWeightStr', e.target.value)}
+                        placeholder="2.20"
+                        className="h-8 text-xs bg-white dark:bg-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                        Peso máximo (kg)
+                      </label>
+                      <Input
+                        type="number"
+                        step="0.05"
+                        min="0.5"
+                        value={line.maxWeightStr}
+                        onChange={(e) => updateLine(idx, 'maxWeightStr', e.target.value)}
+                        placeholder="2.50"
+                        className="h-8 text-xs bg-white dark:bg-slate-900"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                        Observaciones de la línea
+                      </label>
+                      <Input
+                        value={line.notes}
+                        onChange={(e) => updateLine(idx, 'notes', e.target.value)}
+                        placeholder="Opcional..."
+                        className="h-8 text-xs bg-white dark:bg-slate-900"
+                      />
+                    </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Peso mínimo (kg)
-                    </label>
-                    <Input
-                      type="number"
-                      step="0.05"
-                      min="0.5"
-                      value={line.minWeightStr}
-                      onChange={(e) => updateLine(idx, 'minWeightStr', e.target.value)}
-                      placeholder="2.8"
-                      className="h-9 text-xs bg-white dark:bg-slate-900"
-                    />
-                  </div>
+                  {/* Fila 4: Tarjeta en Vivo del Galpón asignado a ESTA línea (Manejo MIXTO con M: y H:) */}
+                  {lineBarnItem && (
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold text-slate-900 dark:text-slate-100">
+                            Granja [{lineBarnItem.farm_code}] {lineBarnItem.farm_name}
+                          </span>
+                          <span className="text-slate-400">&bull;</span>
+                          <span className="text-emerald-700 dark:text-emerald-400 font-black">
+                            Galpón {lineBarnItem.barn_code}
+                          </span>
+                          <span className="text-[10.5px] text-slate-400 font-semibold">
+                            ({lineBarnItem.farm_zone})
+                          </span>
 
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Peso máximo (kg)
-                    </label>
-                    <Input
-                      type="number"
-                      step="0.05"
-                      min="0.5"
-                      value={line.maxWeightStr}
-                      onChange={(e) => updateLine(idx, 'maxWeightStr', e.target.value)}
-                      placeholder="3.2"
-                      className="h-9 text-xs bg-white dark:bg-slate-900"
-                    />
-                  </div>
+                          {/* Sexo del galpón con badges M: y H: */}
+                          {lineBarnItem.sex === 'MIXTO' ? (
+                            <div className="flex items-center gap-1.5 ml-1">
+                              <span className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-purple-100 text-purple-700 dark:bg-purple-950/70 dark:text-purple-300">
+                                MIXTO
+                              </span>
 
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Observaciones de la línea
-                    </label>
-                    <Input
-                      value={line.notes}
-                      onChange={(e) => updateLine(idx, 'notes', e.target.value)}
-                      placeholder="Opcional..."
-                      className="h-9 text-xs bg-white dark:bg-slate-900"
-                    />
-                  </div>
+                              {/* Badge M: */}
+                              <div
+                                className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
+                                  line.sexPreference === 'MACHO'
+                                    ? 'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-950/60 dark:text-blue-200 dark:border-blue-700 ring-1 ring-blue-300/50'
+                                    : 'bg-blue-50/50 text-blue-600 border-blue-200 dark:bg-blue-950/30 dark:text-blue-300 dark:border-blue-800'
+                                }`}
+                              >
+                                <span className="font-black text-blue-700 dark:text-blue-300">M:</span>
+                                <span>{breakdown.maleCount.toLocaleString()}</span>
+                                {line.sexPreference === 'MACHO' && lineBirds > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-blue-700 dark:text-blue-300">
+                                    <span className="text-blue-400 font-normal">&rarr;</span>
+                                    <span className="font-black underline">{remainingMale.toLocaleString()}</span>
+                                    <span className="text-[9.5px] font-semibold text-blue-500">(-{maleDeduction.toLocaleString()})</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Badge H: */}
+                              <div
+                                className={`px-2 py-0.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 ${
+                                  line.sexPreference === 'HEMBRA'
+                                    ? 'bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-700 ring-1 ring-rose-300/50'
+                                    : 'bg-rose-50/50 text-rose-600 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800'
+                                }`}
+                              >
+                                <span className="font-black text-rose-700 dark:text-rose-300">H:</span>
+                                <span>{breakdown.femaleCount.toLocaleString()}</span>
+                                {line.sexPreference === 'HEMBRA' && lineBirds > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-rose-700 dark:text-rose-300">
+                                    <span className="text-rose-400 font-normal">&rarr;</span>
+                                    <span className="font-black underline">{remainingFemale.toLocaleString()}</span>
+                                    <span className="text-[9.5px] font-semibold text-rose-500">(-{femaleDeduction.toLocaleString()})</span>
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                lineBarnItem.sex === 'MACHO'
+                                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                                  : 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
+                              }`}
+                            >
+                              {lineBarnItem.sex} ({(lineBarnItem.barn_balance_available || 0).toLocaleString()} aves)
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-500 dark:text-slate-400 text-[11px]">
+                            Peso prom: <strong>{lineBarnItem.average_weight_kg ? `${lineBarnItem.average_weight_kg.toFixed(2)} kg` : '-'}</strong> &bull; Edad: <strong>{lineBarnItem.bird_age_days}d</strong>
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Notificación a Pecuaria y Alertas */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60 text-[11px]">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex items-center gap-1 font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2.5 py-0.5 rounded-lg border border-amber-200/80 dark:border-amber-900/40">
+                            <span>📌 Pecuaria:</span>
+                            <span>{safeReserved.toLocaleString()} aves entrarán en reserva de saca para este galpón</span>
+                          </span>
+
+                          {sexMismatch && (
+                            <span className="inline-flex items-center gap-1 font-bold text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 px-2 py-0.5 rounded-md border border-rose-200/80">
+                              <AlertTriangle className="w-3 h-3" />
+                              Galpón {lineBarnItem.sex} vs Línea {line.sexPreference}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="text-slate-600 dark:text-slate-300 font-semibold">
+                          Saldo restante en galpón:{' '}
+                          <strong className="text-emerald-700 dark:text-emerald-400">
+                            {Math.max(0, (lineBarnItem.barn_balance_available || 0) - lineBirds).toLocaleString()} aves
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
-
-                <div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={formLines.length <= 1}
-                    onClick={() => removeLine(idx)}
-                    className="h-8 px-3 text-xs font-bold bg-white dark:bg-slate-900"
-                  >
-                    Quitar línea
-                  </Button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Footer del modal */}
@@ -1278,8 +1743,11 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
               >
                 Agregar línea
               </Button>
-              <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold">
-                Total: {modalTotals.birds.toLocaleString()} pollos &middot; {modalTotals.cages} jabas
+              <span className="text-xs text-slate-600 dark:text-slate-300 font-bold">
+                Total: {modalTotals.birds.toLocaleString()} pollos &middot; {modalTotals.cages} jabas &middot;{' '}
+                <span className="text-amber-700 dark:text-amber-400 underline">
+                  {modalTotals.reserved.toLocaleString()} en reserva
+                </span>
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1317,6 +1785,404 @@ export const PedidosPanel: React.FC<PedidosPanelProps> = ({
             </div>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal: Saldos en Vivo de Granjas y Galpones */}
+      <Modal
+        isOpen={saldosModalOpen}
+        onClose={() => setSaldosModalOpen(false)}
+        title="Disponibilidad y Saldos de Granjas y Galpones"
+        description="Consulta en tiempo real las aves disponibles, peso, edad y sexo por galpón. Selecciona uno para asignarlo directamente al pedido."
+        maxWidth="2xl"
+      >
+        <div className="space-y-4">
+          {/* Resumen del pedido o línea para contexto */}
+          {saldosTargetLineIdx !== null && formLines[saldosTargetLineIdx] ? (
+            <div className="p-3 bg-emerald-50/80 dark:bg-emerald-950/40 rounded-xl border border-emerald-300 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-lg bg-emerald-700 text-white font-black text-[11px]">
+                  Asignando Galpón para Línea {saldosTargetLineIdx + 1}
+                </span>
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  Requerimiento:{' '}
+                  <strong className="text-emerald-700 dark:text-emerald-400">
+                    {(
+                      parseInt(formLines[saldosTargetLineIdx]?.birdsStr || '0', 10) ||
+                      (parseInt(formLines[saldosTargetLineIdx]?.cagesStr || '0', 10) *
+                        (parseInt(formLines[saldosTargetLineIdx]?.densityStr || '8', 10) || 8))
+                    ).toLocaleString()}{' '}
+                    aves {formLines[saldosTargetLineIdx]?.sexPreference}
+                  </strong>{' '}
+                  ({formLines[saldosTargetLineIdx]?.cagesStr || 0} jabas &times;{' '}
+                  {formLines[saldosTargetLineIdx]?.densityStr || 8}/jaba)
+                </span>
+                <span className="text-[11px] text-amber-800 dark:text-amber-300 font-bold bg-amber-100/70 dark:bg-amber-950/60 px-2 py-0.5 rounded border border-amber-300 dark:border-amber-800">
+                  Reserva: {(parseInt(formLines[saldosTargetLineIdx]?.reservedStr || '0', 10) || 0).toLocaleString()} aves
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSaldosTargetLineIdx(null)}
+                className="text-[11px] font-bold text-slate-600 hover:text-slate-900 dark:text-slate-300 underline cursor-pointer"
+              >
+                Ver para todo el pedido
+              </button>
+            </div>
+          ) : (
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex flex-wrap items-center gap-3">
+                <span>
+                  <strong>Cliente:</strong> {formClientName || 'Cliente'}
+                </span>
+                <span>&bull;</span>
+                <span>
+                  <strong>Zona del pedido:</strong>{' '}
+                  <span className="font-bold text-violet-700 dark:text-violet-400">
+                    {formZoneCode}
+                  </span>
+                </span>
+                <span>&bull;</span>
+                <span>
+                  <strong>Requerimiento total:</strong>{' '}
+                  <span className="font-extrabold text-emerald-700 dark:text-emerald-400">
+                    {totalFormBirds.toLocaleString()} aves
+                  </span>
+                </span>
+              </div>
+              {formFarmCode && formBarnCode && (
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  Asignado pedido:{' '}
+                  <strong className="text-slate-800 dark:text-slate-200">
+                    {formFarmCode} - {formBarnCode}
+                  </strong>
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Barra de Filtros */}
+          <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+              {/* Buscador */}
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                <Input
+                  type="text"
+                  placeholder="Buscar granja o galpón..."
+                  value={saldoSearch}
+                  onChange={(e) => setSaldoSearch(e.target.value)}
+                  className="pl-8 h-8 text-xs"
+                />
+              </div>
+
+              {/* Filtro Zona */}
+              <div>
+                <select
+                  value={saldoZoneFilter}
+                  onChange={(e) => setSaldoZoneFilter(e.target.value)}
+                  className="w-full h-8 px-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-slate-800 dark:text-slate-200"
+                >
+                  <option value="ALL">Todas las zonas</option>
+                  {saldoZones.map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Filtro Granja */}
+              <div>
+                <select
+                  value={saldoFarmFilter}
+                  onChange={(e) => setSaldoFarmFilter(e.target.value)}
+                  className="w-full h-8 px-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-slate-800 dark:text-slate-200"
+                >
+                  <option value="ALL">Todas las granjas</option>
+                  {farmChoices.map((f) => (
+                    <option key={f.code} value={f.code}>
+                      {f.code} — {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Filtro Sexo */}
+              <div>
+                <select
+                  value={saldoSexFilter}
+                  onChange={(e) => setSaldoSexFilter(e.target.value)}
+                  className="w-full h-8 px-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg font-medium text-slate-800 dark:text-slate-200"
+                >
+                  <option value="ALL">Todos los sexos</option>
+                  <option value="MACHO">MACHO</option>
+                  <option value="HEMBRA">HEMBRA</option>
+                  <option value="MIXTO">MIXTO</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Checkbox y Acciones Rápidas */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-slate-100 dark:border-slate-800">
+              <label className="flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-slate-300 font-medium">
+                <input
+                  type="checkbox"
+                  checked={saldoOnlyAvailable}
+                  onChange={(e) => setSaldoOnlyAvailable(e.target.checked)}
+                  className="rounded text-emerald-600 focus:ring-emerald-500"
+                />
+                <span>Solo con saldo disponible (&gt; 0 aves)</span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                {formZoneCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const matched = saldoZones.find((z) =>
+                        z.toUpperCase().includes(formZoneCode.toUpperCase())
+                      );
+                      if (matched) setSaldoZoneFilter(matched);
+                    }}
+                    className="text-[11px] font-bold text-violet-700 hover:text-violet-800 dark:text-violet-300 dark:hover:text-violet-200 underline cursor-pointer"
+                  >
+                    Filtrar por zona del pedido ({formZoneCode})
+                  </button>
+                )}
+                {(saldoSearch || saldoZoneFilter !== 'ALL' || saldoFarmFilter !== 'ALL' || saldoSexFilter !== 'ALL' || !saldoOnlyAvailable) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSaldoSearch('');
+                      setSaldoZoneFilter('ALL');
+                      setSaldoFarmFilter('ALL');
+                      setSaldoSexFilter('ALL');
+                      setSaldoOnlyAvailable(true);
+                    }}
+                    className="text-[11px] font-bold text-slate-500 hover:text-slate-700 dark:text-slate-400 cursor-pointer"
+                  >
+                    Limpiar filtros
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Tabla de Resultados */}
+          <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+            <div className="max-h-[50vh] overflow-y-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold sticky top-0 z-10 text-[11px] uppercase tracking-wider">
+                  <tr>
+                    <th className="py-2.5 px-3">Granja</th>
+                    <th className="py-2.5 px-3">Galpón</th>
+                    <th className="py-2.5 px-3 text-right">Saldo Disp.</th>
+                    <th className="py-2.5 px-3 text-center">Sexo</th>
+                    <th className="py-2.5 px-3 text-right">Peso prom.</th>
+                    <th className="py-2.5 px-3 text-right">Edad</th>
+                    <th className="py-2.5 px-3">Cobertura Pedido</th>
+                    <th className="py-2.5 px-3 text-center">Acción</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                  {filteredSaldos.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-400 text-xs">
+                        No se encontraron granjas o galpones con los filtros seleccionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredSaldos.map((item) => {
+                      const targetLine =
+                        saldosTargetLineIdx !== null ? formLines[saldosTargetLineIdx] : null;
+                      const isCurrent = targetLine
+                        ? item.farm_code === targetLine.farmCode &&
+                          item.barn_code === targetLine.barnCode
+                        : item.farm_code === formFarmCode && item.barn_code === formBarnCode;
+
+                      const targetBirds = targetLine
+                        ? parseInt(targetLine.birdsStr, 10) ||
+                          (parseInt(targetLine.cagesStr, 10) || 0) *
+                            (parseInt(targetLine.densityStr, 10) || 8)
+                        : totalFormBirds;
+                      const targetSex = targetLine?.sexPreference || 'MACHO';
+
+                      const breakdown = getBarnSexBreakdown(item);
+
+                      let covers = false;
+                      let diff = 0;
+                      let statusText = '';
+                      let isSexMismatch = false;
+
+                      if (targetLine) {
+                        if (item.sex === 'MIXTO') {
+                          if (targetSex === 'MACHO') {
+                            covers = breakdown.maleCount >= targetBirds;
+                            diff = breakdown.maleCount - targetBirds;
+                            statusText = covers
+                              ? `Cubre M (+${diff.toLocaleString()})`
+                              : `Faltan ${Math.abs(diff).toLocaleString()} M`;
+                          } else if (targetSex === 'HEMBRA') {
+                            covers = breakdown.femaleCount >= targetBirds;
+                            diff = breakdown.femaleCount - targetBirds;
+                            statusText = covers
+                              ? `Cubre H (+${diff.toLocaleString()})`
+                              : `Faltan ${Math.abs(diff).toLocaleString()} H`;
+                          } else {
+                            covers = (item.barn_balance_available || 0) >= targetBirds;
+                            diff = (item.barn_balance_available || 0) - targetBirds;
+                            statusText = covers
+                              ? `Cubre (+${diff.toLocaleString()})`
+                              : `Faltan ${Math.abs(diff).toLocaleString()}`;
+                          }
+                        } else if (item.sex === targetSex || targetSex === 'MIXTO') {
+                          covers = (item.barn_balance_available || 0) >= targetBirds;
+                          diff = (item.barn_balance_available || 0) - targetBirds;
+                          statusText = covers
+                            ? `Cubre (+${diff.toLocaleString()})`
+                            : `Faltan ${Math.abs(diff).toLocaleString()}`;
+                        } else {
+                          covers = false;
+                          isSexMismatch = true;
+                          statusText = `Distinto (${item.sex} ≠ ${targetSex})`;
+                        }
+                      } else {
+                        covers = (item.barn_balance_available || 0) >= targetBirds;
+                        diff = (item.barn_balance_available || 0) - targetBirds;
+                        statusText = covers
+                          ? `Cubre (+${diff.toLocaleString()})`
+                          : `Faltan ${Math.abs(diff).toLocaleString()}`;
+                      }
+
+                      return (
+                        <tr
+                          key={`${item.farm_code}-${item.barn_code}`}
+                          className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors ${
+                            isCurrent
+                              ? 'bg-emerald-50/70 dark:bg-emerald-950/30 font-semibold'
+                              : ''
+                          }`}
+                        >
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-slate-900 dark:text-slate-100">
+                              {item.farm_code}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {item.farm_name} &bull; {item.farm_zone}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className="font-mono font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
+                              {item.barn_code}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <span className="font-extrabold text-sm text-emerald-700 dark:text-emerald-400 font-mono">
+                              {(item.barn_balance_available || 0).toLocaleString()}
+                            </span>
+                            <div className="text-[10px] text-slate-400">
+                              Físico: {(item.physical_count || 0).toLocaleString()}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            {item.sex === 'MIXTO' ? (
+                              <div className="inline-flex flex-col items-center gap-1">
+                                <span className="px-2 py-0.5 rounded text-[10px] font-black bg-purple-100 text-purple-700 dark:bg-purple-950/70 dark:text-purple-300">
+                                  MIXTO
+                                </span>
+                                <div className="flex items-center gap-1 text-[10px]">
+                                  <span className="px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 border border-blue-200 dark:border-blue-800 font-bold">
+                                    M: {breakdown.maleCount.toLocaleString()}
+                                  </span>
+                                  <span className="px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-bold">
+                                    H: {breakdown.femaleCount.toLocaleString()}
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  item.sex === 'MACHO'
+                                    ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                                    : 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
+                                }`}
+                              >
+                                {item.sex}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-medium">
+                            {item.average_weight_kg ? `${item.average_weight_kg.toFixed(2)} kg` : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-medium">
+                            {item.bird_age_days} d
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {targetBirds > 0 ? (
+                              covers ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  {statusText}
+                                </span>
+                              ) : isSexMismatch ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                  <AlertTriangle className="w-3 h-3 text-amber-500" />
+                                  {statusText}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-600 dark:text-amber-400">
+                                  <AlertTriangle className="w-3 h-3" />
+                                  {statusText}
+                                </span>
+                              )
+                            ) : (
+                              <span className="text-[11px] text-slate-400">-</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            {isCurrent ? (
+                              <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 font-extrabold text-[11px] inline-flex items-center gap-1">
+                                <Check className="w-3 h-3" />
+                                Asignado
+                              </span>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                onClick={() => handleSelectBarnFromSaldos(item)}
+                                className="h-7 px-2.5 text-[11px] font-bold bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-700 text-white rounded-lg whitespace-nowrap shadow-xs cursor-pointer"
+                              >
+                                {saldosTargetLineIdx !== null
+                                  ? `Asignar a L${saldosTargetLineIdx + 1}`
+                                  : 'Asignar'}
+                              </Button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>Mostrando {filteredSaldos.length} galpones</span>
+              <span>Haz clic en &quot;Asignar&quot; para vincularlo inmediatamente al pedido</span>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setSaldosModalOpen(false)}
+              className="text-xs font-bold"
+            >
+              Cerrar
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

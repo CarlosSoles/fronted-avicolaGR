@@ -107,6 +107,23 @@ export interface TablaGeneralSaldoItem {
   sold_pending_count: number;
   last_inventory_update?: string;
   is_closed?: boolean;
+  male_count?: number;
+  female_count?: number;
+}
+
+/** Obtiene el desglose disponible de machos y hembras en un galpón (especialmente galpones MIXTO). */
+export function getBarnSexBreakdown(item: TablaGeneralSaldoItem): { maleCount: number; femaleCount: number } {
+  const available = Math.max(0, item.barn_balance_available || 0);
+  if (item.sex === 'MACHO') {
+    return { maleCount: available, femaleCount: 0 };
+  }
+  if (item.sex === 'HEMBRA') {
+    return { maleCount: 0, femaleCount: available };
+  }
+  // En galpones MIXTOS:
+  const male = typeof item.male_count === 'number' ? item.male_count : Math.floor(available / 2);
+  const female = typeof item.female_count === 'number' ? item.female_count : Math.ceil(available / 2);
+  return { maleCount: male, femaleCount: female };
 }
 
 export interface TablaGeneralSaldoResponse {

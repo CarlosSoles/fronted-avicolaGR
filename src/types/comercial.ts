@@ -178,6 +178,9 @@ export interface OrderLine {
   min_weight_kg: number;
   max_weight_kg: number;
   notes?: string | null;
+  assigned_farm_code?: string | null;
+  assigned_barn_code?: string | null;
+  reserved_quantity?: number | null;
 }
 
 export interface SalesOrder {
@@ -453,6 +456,9 @@ export function getOrderLines(
       min_weight_kg: Number(l.min_weight_kg) || 2.2,
       max_weight_kg: Number(l.max_weight_kg) || 2.5,
       notes: l.notes || null,
+      assigned_farm_code: l.assigned_farm_code || null,
+      assigned_barn_code: l.assigned_barn_code || null,
+      reserved_quantity: l.reserved_quantity !== undefined ? Number(l.reserved_quantity) : null,
     }));
   }
   const density = clampDensity(o.density_birds_per_cage);
@@ -467,6 +473,9 @@ export function getOrderLines(
       min_weight_kg: Number(o.min_weight_kg) || 2.2,
       max_weight_kg: Number(o.max_weight_kg) || 2.5,
       notes: null,
+      assigned_farm_code: (o as any).assigned_farm_code || null,
+      assigned_barn_code: (o as any).assigned_barn_code || null,
+      reserved_quantity: (o as any).allocated_quantity !== undefined ? Number((o as any).allocated_quantity) : qty,
     },
   ];
 }
